@@ -2,9 +2,9 @@
 # the registry; a cross-building kind builds its platforms and
 # publishes in one job; a native kind builds one tree job per
 # platform on that platform's runner and a publish job packages them
-# once all are built. Publishing is `pb plugin build` into one list,
+# once all are built. Publishing is `ocifs.Publish` into one list,
 # signed keyless. A tag once published is never rebuilt: the plan
-# leaves it out, and pb refuses to publish over it.
+# leaves it out, and `ocifs.Publish` refuses to overwrite it.
 name: publish
 
 on:
@@ -33,7 +33,7 @@ jobs:
       builds: ${{ steps.plan.outputs.builds }}
       any: ${{ steps.plan.outputs.any }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 60
     name: publish ${{ matrix.build }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -86,9 +86,6 @@ jobs:
         with:
           plugin: ${{ matrix.plugin }}
           version: ${{ matrix.version }}
-          app-id: ${{ vars.GLT_RELEASER_APP_ID }}
-          app-key: ${{ secrets.GLT_RELEASER_APP_KEY }}
-          pb-commit: ${{ vars.PB_COMMIT || 'main' }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
   tree:
@@ -101,7 +98,7 @@ jobs:
     timeout-minutes: 300
     name: tree ${{ matrix.tree }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -134,7 +131,7 @@ jobs:
     timeout-minutes: 60
     name: publish ${{ matrix.build }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -147,7 +144,4 @@ jobs:
         with:
           plugin: ${{ matrix.plugin }}
           version: ${{ matrix.version }}
-          app-id: ${{ vars.GLT_RELEASER_APP_ID }}
-          app-key: ${{ secrets.GLT_RELEASER_APP_KEY }}
-          pb-commit: ${{ vars.PB_COMMIT || 'main' }}
           token: ${{ secrets.GITHUB_TOKEN }}

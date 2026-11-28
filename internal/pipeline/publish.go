@@ -1,23 +1,27 @@
 package pipeline
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/greatliontech/ocifs"
+
 	"github.com/greatliontech/pb-plugins/internal/catalog"
 	"github.com/greatliontech/pb-plugins/internal/recipe"
+	"github.com/greatliontech/pb-plugins/internal/registry"
 )
 
-// Registry is what publishing asks the registry: the platform image
-// of the base's index, whether a tag exists, and a tag's digest.
+// Registry is what publishing asks the registry: whether a tag exists
+// and what manifest digest a published tag names.
 type Registry interface {
-	PlatformImage(ctx context.Context, reference, platform string) (string, error)
 	TagExists(ctx context.Context, reference string) (bool, error)
 	Digest(ctx context.Context, reference string) (string, error)
 }
@@ -26,30 +30,35 @@ type Registry interface {
 type Publisher struct {
 	Catalog  *catalog.Catalog
 	Registry Registry
-	// PB and Cosign are the executables run; `pb` and `cosign` on the
-	// path where empty.
-	PB, Cosign string
+	// Cosign is the executable run to sign published manifest lists;
+	// `cosign` on PATH where empty.
+	Cosign string
 	// Trees holds the trees as recipe.Build laid them out.
 	Trees string
 	// Out receives the report.
 	Out io.Writer
+	// Transport and Keychain override ocifs.Publish's default HTTP
+	// transport and ambient credential keychain (used by tests).
+	Transport http.RoundTripper
+	Keychain  authn.Keychain
 }
 
-// Publish packages the trees of the plugin version into one list at
-// its reference through `pb plugin build` (every platform the plugin
-// serves must have its tree; a Linux tree of a kind needing the base
-// is layered over the base's image for its platform), then signs the
-// list and its images keyless with cosign where the list's digest
-// carries no signature tag yet. A tag already published is not
-// built again — a tag means one list forever, and a rebuilt tree
-// need not reproduce its digest — but signed where a run died
-// before signing it; a publish signed once is not signed again.
-func (p *Publisher) Publish(ctx context.Context, name, version string) error {
-	pl, ok := p.Catalog.Plugins[name]
+// Publish packages the trees of the plugin version into a deterministic
+// multi-platform OCI image index at its reference through ocifs.Publish
+// (every platform the plugin serves must have its tree; a Linux tree of
+// a kind needing the base is layered over the catalog's digest-pinned
+// base index), then signs the index and its platform images keyless
+// with cosign where the index digest carries no signature tag yet. A
+// tag already published is not built again — a tag means one index
+// forever, and a rebuilt tree need not reproduce its digest — but is
+// signed where a run died before signing it; a publish signed once is
+// not signed again.
+func (p *Publisher) Publish(ctx context.Context, pluginName, version string) error {
+	pl, ok := p.Catalog.Plugins[pluginName]
 	if !ok {
-		return fmt.Errorf("%s: not in the catalog", name)
+		return fmt.Errorf("%s: not in the catalog", pluginName)
 	}
-	ref := p.Catalog.Reference(name, version)
+	ref := p.Catalog.Reference(pluginName, version)
 	if published, err := p.Registry.TagExists(ctx, ref); err != nil {
 		return err
 	} else if published {
@@ -60,41 +69,58 @@ func (p *Publisher) Publish(ctx context.Context, name, version string) error {
 		fmt.Fprintf(p.Out, "%s@%s published already\n", ref, digest)
 		return p.sign(ctx, ref, digest)
 	}
-	args := []string{"plugin", "build", ref}
-	for _, a := range pl.Argv() {
-		args = append(args, "--entrypoint", a)
-	}
+
+	argv := pl.Argv()
+	platforms := make(map[string]ocifs.PlatformTree, len(pl.PlatformsOf()))
 	for _, platform := range pl.PlatformsOf() {
 		tree := recipe.TreeDir(p.Trees, platform)
-		if _, err := os.Stat(filepath.Join(tree, filepath.FromSlash(pl.Argv()[0]))); err != nil {
-			return fmt.Errorf("%s %s: no tree for %s: %w", name, version, platform, err)
+		if _, err := os.Stat(filepath.Join(tree, filepath.FromSlash(argv[0]))); err != nil {
+			return fmt.Errorf("%s %s: no tree for %s: %w", pluginName, version, platform, err)
 		}
-		args = append(args, "--platform", platform+"="+tree)
+		pt := ocifs.PlatformTree{Dir: tree}
 		if pl.Kind.NeedsBase() && strings.HasPrefix(platform, "linux/") {
-			base, err := p.Registry.PlatformImage(ctx, p.Catalog.Base, platform)
-			if err != nil {
-				return fmt.Errorf("base for %s: %w", platform, err)
-			}
-			args = append(args, "--base", platform+"="+base)
+			pt.Base = p.Catalog.Base
 		}
+		platforms[platform] = pt
 	}
-	digest, report, err := p.build(ctx, args)
+
+	pub, err := ocifs.Publish(ctx, ocifs.PublishRequest{
+		Reference: ref,
+		BuildRequest: ocifs.BuildRequest{
+			Entrypoint: argv,
+			Platforms:  platforms,
+			Transport:  p.Transport,
+			Keychain:   p.Keychain,
+		},
+	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(p.Out, report)
-	return p.sign(ctx, ref, digest)
+
+	status := "published"
+	if pub.Unchanged {
+		status = "unchanged"
+	}
+	fmt.Fprintf(p.Out, "%s@%s %s\n", pub.Reference, pub.Digest, status)
+	for _, img := range pub.Images {
+		fmt.Fprintf(p.Out, "  %s %s\n", img.Platform, img.Digest)
+	}
+	return p.sign(ctx, ref, pub.Digest.String())
 }
 
-// sign signs the list at digest and its images keyless where the
-// digest carries no signature tag yet.
+// sign signs the index at digest and its platform images keyless where
+// the digest carries no signature tag yet.
 func (p *Publisher) sign(ctx context.Context, ref, digest string) error {
-	subject := ref
-	if i := strings.LastIndex(ref, ":"); i > 0 {
-		subject = ref[:i]
+	parsed, err := name.NewTag(ref, name.StrictValidation)
+	if err != nil {
+		return err
 	}
-	subject += "@" + digest
-	signed, err := signatureExists(ctx, p.Registry, subject)
+	subject := parsed.Context().Name() + "@" + digest
+	sigTag, err := registry.SignatureTag(subject)
+	if err != nil {
+		return err
+	}
+	signed, err := p.Registry.TagExists(ctx, sigTag)
 	if err != nil {
 		return err
 	}
@@ -118,47 +144,4 @@ func (p *Publisher) sign(ctx context.Context, ref, digest string) error {
 	}
 	fmt.Fprintf(p.Out, "%s signed\n", subject)
 	return nil
-}
-
-// build runs `pb plugin build` and reads the list's digest from its
-// report, whose first line is `<reference>@<digest> published` or
-// `... unchanged` (pb's plugin-publish contract).
-func (p *Publisher) build(ctx context.Context, args []string) (digest, report string, err error) {
-	pb := p.PB
-	if pb == "" {
-		pb = "pb"
-	}
-	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, pb, args...)
-	cmd.Stdout, cmd.Stderr = &out, os.Stderr
-	fmt.Fprintf(os.Stderr, "+ %s\n", strings.Join(cmd.Args, " "))
-	if err := cmd.Run(); err != nil {
-		return "", "", fmt.Errorf("pb plugin build: %w", err)
-	}
-	digest, err = ParseReport(out.String())
-	if err != nil {
-		return "", "", err
-	}
-	return digest, out.String(), nil
-}
-
-// ParseReport reads the list's digest from `pb plugin build`'s
-// report.
-func ParseReport(report string) (string, error) {
-	first, _, _ := strings.Cut(report, "\n")
-	fields := strings.Fields(first)
-	if len(fields) != 2 || (fields[1] != "published" && fields[1] != "unchanged") {
-		return "", fmt.Errorf("pb plugin build reported %q, not `<reference>@<digest> published|unchanged`", first)
-	}
-	_, digest, ok := strings.Cut(fields[0], "@")
-	if !ok || !strings.HasPrefix(digest, "sha256:") {
-		return "", fmt.Errorf("pb plugin build reported %q: no digest", first)
-	}
-	return digest, nil
-}
-
-func signatureExists(ctx context.Context, r Registry, subject string) (bool, error) {
-	repo, digest, _ := strings.Cut(subject, "@")
-	tag := repo + ":" + strings.Replace(digest, ":", "-", 1) + ".sig"
-	return r.TagExists(ctx, tag)
 }

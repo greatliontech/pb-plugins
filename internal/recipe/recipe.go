@@ -2,10 +2,10 @@
 // asked, a directory holding the plugin's process as the image's
 // argv names it — the entrypoint executable at its root for most
 // kinds, laid out as out/<os>-<arch>/<entrypoint>; a runtime beside
-// the program for the jvm kind — the shape `pb plugin build`
-// packages. Each kind of the catalog has its builder here; a native
-// kind builds only the host's platform, the others every platform
-// asked from one host.
+// the program for the jvm, python, and runtime node kinds — the shape
+// ocifs.Publish packages. Each kind of the catalog has its builder
+// here; a native kind builds only the host's platform, the others
+// every platform asked from one host.
 package recipe
 
 import (

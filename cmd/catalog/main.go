@@ -51,7 +51,6 @@ func run(ctx context.Context, args []string) error {
 		platforms = fs.String("platform", "", "tree: the platforms, comma-separated")
 		out       = fs.String("out", "trees", "tree: the directory the trees are written under")
 		trees     = fs.String("trees", "trees", "publish: the directory the trees lie under")
-		pb        = fs.String("pb", "pb", "publish: the pb executable")
 		cosign    = fs.String("cosign", "cosign", "publish: the cosign executable")
 	)
 	rest, err := parseInterspersed(fs, args[1:])
@@ -85,7 +84,7 @@ func run(ctx context.Context, args []string) error {
 		if len(rest) != 2 {
 			return fmt.Errorf("publish <plugin> <version> [--trees <dir>]")
 		}
-		p := &pipeline.Publisher{Catalog: c, Registry: registry.New(), PB: *pb, Cosign: *cosign, Trees: *trees, Out: os.Stdout}
+		p := &pipeline.Publisher{Catalog: c, Registry: registry.New(), Cosign: *cosign, Trees: *trees, Out: os.Stdout}
 		return p.Publish(ctx, rest[0], rest[1])
 	case "toolchain":
 		if len(rest) != 1 {

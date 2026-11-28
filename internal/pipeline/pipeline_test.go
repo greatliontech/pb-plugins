@@ -1,21 +1,36 @@
 package pipeline
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	ociregistry "github.com/google/go-containerregistry/pkg/registry"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/static"
+	"github.com/google/go-containerregistry/pkg/v1/types"
+
 	"github.com/greatliontech/pb-plugins/internal/catalog"
 	"github.com/greatliontech/pb-plugins/internal/endpoints"
 	"github.com/greatliontech/pb-plugins/internal/github"
+	"github.com/greatliontech/pb-plugins/internal/registry"
 )
 
 func load(t *testing.T) *catalog.Catalog {
@@ -122,47 +137,49 @@ func TestPlan(t *testing.T) {
 	}
 }
 
-// The report's first line carries the digest, published or
-// unchanged; anything else is refused.
-func TestParseReport(t *testing.T) {
-	for in, want := range map[string]string{
-		"r.example/p/a/b:v1@sha256:ab published\n  linux/amd64 sha256:cd\n": "sha256:ab",
-		"r.example/p/a/b:v1@sha256:ab unchanged\n":                          "sha256:ab",
-		"r.example/p/a/b:v1@sha256:ab":                                      "",
-		"error: nope\n":                                                     "",
-		"r.example/p/a/b:v1 published\n":                                    "",
-	} {
-		got, err := ParseReport(in)
-		if (err == nil) != (want != "") || got != want {
-			t.Errorf("%q: %q, %v", in, got, err)
+// seedBaseIndex pushes a deterministic two-platform (linux/amd64,
+// linux/arm64) base image index to host/distroless/cc-debian13:base
+// and returns `<host>/distroless/cc-debian13@<digest>`.
+func seedBaseIndex(t *testing.T, host string) string {
+	t.Helper()
+	idx := mutate.IndexMediaType(v1.ImageIndex(empty.Index), types.OCIImageIndex)
+	for _, arch := range []string{"amd64", "arm64"} {
+		lyr := static.NewLayer([]byte("base-"+arch), types.OCIUncompressedLayer)
+		img, err := mutate.AppendLayers(empty.Image, lyr)
+		if err != nil {
+			t.Fatal(err)
 		}
+		cfg, err := img.ConfigFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg = cfg.DeepCopy()
+		cfg.OS = "linux"
+		cfg.Architecture = arch
+		img, err = mutate.ConfigFile(img, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl := v1.Platform{OS: "linux", Architecture: arch}
+		idx = mutate.AppendManifests(idx, mutate.IndexAddendum{
+			Add:        img,
+			Descriptor: v1.Descriptor{Platform: &pl},
+		})
 	}
-}
-
-// fakeRegistry holds the tags that exist (signature tags among
-// them) and the digest each published tag names.
-type fakeRegistry struct {
-	tags    map[string]bool
-	digests map[string]string
-}
-
-func (f fakeRegistry) PlatformImage(_ context.Context, ref, platform string) (string, error) {
-	repo, _, _ := strings.Cut(ref, "@")
-	return repo + "@sha256:" + strings.ReplaceAll(platform, "/", "") + "0000", nil
-}
-
-func (f fakeRegistry) TagExists(_ context.Context, ref string) (bool, error) { return f.tags[ref], nil }
-
-func (f fakeRegistry) Digest(_ context.Context, ref string) (string, error) {
-	d, ok := f.digests[ref]
-	if !ok {
-		return "", errors.New("no such tag")
+	tag, err := name.NewTag(host + "/distroless/cc-debian13:base")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return d, nil
+	if err := remote.WriteIndex(tag, idx, remote.WithAuth(authn.Anonymous)); err != nil {
+		t.Fatal(err)
+	}
+	d, err := idx.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tag.Context().Name() + "@" + d.String()
 }
 
-// fakeTool writes a shell script that records its arguments and
-// prints the report given.
 // logOf is a fake tool's log as the shell wrote it, windows' line
 // endings read as LF.
 func logOf(path string) []byte {
@@ -170,14 +187,12 @@ func logOf(path string) []byte {
 	return []byte(strings.ReplaceAll(string(b), "\r\n", "\n"))
 }
 
-func fakeTool(t *testing.T, dir, name, report string) (path, log string) {
+func fakeTool(t *testing.T, dir, toolName, report string) (path, log string) {
 	t.Helper()
-	log = filepath.Join(dir, name+".log")
-	path = filepath.Join(dir, name)
+	log = filepath.Join(dir, toolName+".log")
+	path = filepath.Join(dir, toolName)
 	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\nprintf '" + report + "'\n"
 	if runtime.GOOS == "windows" {
-		// A batch file: the arguments as one line to the log, the
-		// report (one line, its own line break) to standard output.
 		path += ".cmd"
 		script = "@echo off\r\necho %*>>\"" + log + "\"\r\necho " + strings.TrimSuffix(report, "\\n") + "\r\n"
 	}
@@ -187,14 +202,39 @@ func fakeTool(t *testing.T, dir, name, report string) (path, log string) {
 	return path, log
 }
 
-// Publish composes `pb plugin build` from the catalog: the reference,
-// the entrypoint, every platform's tree, and the base's platform
-// image for a Linux tree of a kind needing one; then signs the
-// list's digest recursively where no signature tag exists, and
-// leaves a signed one alone. A missing tree refuses before anything
-// runs.
+func pushSignatureTag(t *testing.T, subject string) {
+	t.Helper()
+	sigRef, err := registry.SignatureTag(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigTag, err := name.NewTag(sigRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(sigTag, empty.Image, remote.WithAuth(authn.Anonymous)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Publish packages platform trees into a real OCI image index through
+// ocifs.Publish: the reference, the entrypoint, every platform's tree,
+// and the catalog's base index on Linux for kinds needing one; then
+// signs the index digest recursively where no signature tag exists,
+// and leaves a signed one alone. A missing tree refuses before
+// anything is pushed.
 func TestPublish(t *testing.T) {
-	c := load(t)
+	srv := httptest.NewServer(ociregistry.New())
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := *load(t)
+	c.Registry = u.Host + "/greatliontech/pb-plugins"
+	c.Base = seedBaseIndex(t, u.Host)
+
 	dir := t.TempDir()
 	trees := filepath.Join(dir, "trees")
 	for _, pl := range c.Plugins["protocolbuffers/js"].PlatformsOf() {
@@ -203,47 +243,83 @@ func TestPublish(t *testing.T) {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(d, "protoc-gen-js"), []byte("x"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(d, "protoc-gen-js"), []byte("js-"+pl), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+
 	ref := c.Reference("protocolbuffers/js", "v4.0.3")
-	pb, pbLog := fakeTool(t, dir, "pb", ref+"@sha256:1111 published\\n")
 	cosign, cosignLog := fakeTool(t, dir, "cosign", "")
 	var out strings.Builder
-	reg := fakeRegistry{tags: map[string]bool{}, digests: map[string]string{}}
-	p := &Publisher{Catalog: c, Registry: reg, PB: pb, Cosign: cosign, Trees: trees, Out: &out}
+	regClient := registry.New(remote.WithAuth(authn.Anonymous))
+	p := &Publisher{
+		Catalog:  &c,
+		Registry: regClient,
+		Cosign:   cosign,
+		Trees:    trees,
+		Out:      &out,
+		Keychain: authn.NewMultiKeychain(),
+	}
 	if err := p.Publish(context.Background(), "protocolbuffers/js", "v4.0.3"); err != nil {
 		t.Fatal(err)
 	}
-	args := logOf(pbLog)
-	want := []string{
-		"plugin build " + ref + " --entrypoint /protoc-gen-js",
-		"--platform linux/amd64=" + filepath.Join(trees, "linux-amd64") + " --base linux/amd64=gcr.io/distroless/cc-debian13@sha256:linuxamd640000",
-		"--platform linux/arm64=" + filepath.Join(trees, "linux-arm64") + " --base linux/arm64=gcr.io/distroless/cc-debian13@sha256:linuxarm640000",
-		"--platform darwin/amd64=" + filepath.Join(trees, "darwin-amd64") + " --platform darwin/arm64=",
-		"--platform windows/amd64=" + filepath.Join(trees, "windows-amd64") + "\n",
+
+	parsedTag, err := name.NewTag(ref)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, w := range want {
-		if !strings.Contains(string(args), w) {
-			t.Errorf("pb args %q lack %q", args, w)
+	pushedIdx, err := remote.Index(parsedTag, remote.WithAuth(authn.Anonymous))
+	if err != nil {
+		t.Fatalf("reading pushed index: %v", err)
+	}
+	idxDigest, err := pushedIdx.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	man, err := pushedIdx.IndexManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(man.Manifests) != len(c.Plugins["protocolbuffers/js"].PlatformsOf()) {
+		t.Fatalf("got %d platform manifests, want %d", len(man.Manifests), len(c.Plugins["protocolbuffers/js"].PlatformsOf()))
+	}
+	for _, desc := range man.Manifests {
+		img, err := pushedIdx.Image(desc.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		layers, err := img.Layers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantLayers := 1
+		if desc.Platform.OS == "linux" {
+			wantLayers = 2
+		}
+		if len(layers) != wantLayers {
+			t.Errorf("%s/%s: got %d layers, want %d", desc.Platform.OS, desc.Platform.Architecture, len(layers), wantLayers)
+		}
+		cfg, err := img.ConfigFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(cfg.Config.Entrypoint, []string{"/protoc-gen-js"}) {
+			t.Errorf("%s/%s entrypoint = %v", desc.Platform.OS, desc.Platform.Architecture, cfg.Config.Entrypoint)
 		}
 	}
-	if strings.Contains(string(args), "--base darwin") || strings.Contains(string(args), "--base windows") {
-		t.Errorf("a base for a non-Linux platform: %q", args)
-	}
+
+	subject := parsedTag.Context().Name() + "@" + idxDigest.String()
 	sig := logOf(cosignLog)
-	repo, _, _ := strings.Cut(ref, ":v")
-	if string(sig) != "sign --yes --recursive "+repo+"@sha256:1111\n" {
-		t.Errorf("cosign args %q", sig)
+	if string(sig) != "sign --yes --recursive "+subject+"\n" {
+		t.Errorf("cosign args %q, want %q", sig, "sign --yes --recursive "+subject+"\n")
 	}
-	if !strings.Contains(out.String(), "published") || !strings.Contains(out.String(), "@sha256:1111 signed\n") {
+	if !strings.Contains(out.String(), ref+"@"+idxDigest.String()+" published\n") || !strings.Contains(out.String(), subject+" signed\n") {
 		t.Errorf("report %q", out.String())
 	}
 
-	// Signed already: cosign is not run.
+	// Signed already: neither rebuild/upload nor cosign runs.
+	pushSignatureTag(t, subject)
 	os.Remove(cosignLog)
-	reg.tags[repo+":sha256-1111.sig"] = true
 	out.Reset()
 	if err := p.Publish(context.Background(), "protocolbuffers/js", "v4.0.3"); err != nil {
 		t.Fatal(err)
@@ -251,55 +327,55 @@ func TestPublish(t *testing.T) {
 	if _, err := os.Stat(cosignLog); err == nil {
 		t.Error("cosign ran over a signed digest")
 	}
-	if !strings.Contains(out.String(), "signed already") {
+	if !strings.Contains(out.String(), "published already") || !strings.Contains(out.String(), "signed already") {
 		t.Errorf("report %q", out.String())
 	}
 
-	// A tree missing refuses before pb runs.
-	os.Remove(pbLog)
+	// A missing tree refuses before pushing or signing.
 	if err := os.Remove(filepath.Join(trees, "windows-amd64", "protoc-gen-js")); err != nil {
 		t.Fatal(err)
 	}
-	err := p.Publish(context.Background(), "protocolbuffers/js", "v4.0.3")
+	err = p.Publish(context.Background(), "protocolbuffers/js", "v4.0.4")
 	if err == nil || !strings.Contains(err.Error(), "no tree for windows/amd64") {
 		t.Errorf("missing tree: %v", err)
 	}
-	if _, err := os.Stat(pbLog); err == nil {
-		t.Error("pb ran without every tree")
+	if ok, _ := regClient.TagExists(context.Background(), c.Reference("protocolbuffers/js", "v4.0.4")); ok {
+		t.Error("partial publish created tag despite missing tree")
 	}
 
-	// A tag published already is not built again: its digest is read
-	// and signed where unsigned, and left alone where signed.
-	os.Remove(pbLog)
-	os.Remove(cosignLog)
-	reg.tags[ref] = true
-	reg.digests[ref] = "sha256:3333"
-	out.Reset()
-	if err := p.Publish(context.Background(), "protocolbuffers/js", "v4.0.3"); err != nil {
+	// A tag published already by an interrupted run is not rebuilt:
+	// its held digest is read and signed where unsigned.
+	heldRef := c.Reference("protocolbuffers/js", "v4.0.5")
+	heldTag, _ := name.NewTag(heldRef)
+	if err := remote.Write(heldTag, empty.Image, remote.WithAuth(authn.Anonymous)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(pbLog); err == nil {
-		t.Error("pb ran over a published tag")
+	heldDigest, _ := empty.Image.Digest()
+	heldSubject := heldTag.Context().Name() + "@" + heldDigest.String()
+	os.Remove(cosignLog)
+	out.Reset()
+	if err := p.Publish(context.Background(), "protocolbuffers/js", "v4.0.5"); err != nil {
+		t.Fatal(err)
 	}
 	sig = logOf(cosignLog)
-	if string(sig) != "sign --yes --recursive "+repo+"@sha256:3333\n" || !strings.Contains(out.String(), "@sha256:3333 published already") {
+	if string(sig) != "sign --yes --recursive "+heldSubject+"\n" || !strings.Contains(out.String(), heldRef+"@"+heldDigest.String()+" published already") {
 		t.Errorf("published tag: cosign %q, report %q", sig, out.String())
 	}
-	reg.tags[repo+":sha256-3333.sig"] = true
+	pushSignatureTag(t, heldSubject)
 	os.Remove(cosignLog)
-	if err := p.Publish(context.Background(), "protocolbuffers/js", "v4.0.3"); err != nil {
+	if err := p.Publish(context.Background(), "protocolbuffers/js", "v4.0.5"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(cosignLog); err == nil {
 		t.Error("cosign ran over a published, signed tag")
 	}
-	delete(reg.tags, ref)
 
-	// A jvm plugin publishes with the image's argv, nothing marked
-	// executable beside its program, and the base on linux.
+	// A jvm plugin publishes with its multi-arg Entrypoint, only
+	// /jre/bin/java marked 0755 (jar marked 0644), and base on Linux.
+	jvmTrees := filepath.Join(dir, "jvm-trees")
 	for _, pl := range c.Plugins["grpc/kotlin"].PlatformsOf() {
 		goos, arch, _ := strings.Cut(pl, "/")
-		d := filepath.Join(trees, goos+"-"+arch)
+		d := filepath.Join(jvmTrees, goos+"-"+arch)
 		for _, f := range []string{filepath.Join(d, "jre", "bin", "java"), filepath.Join(d, "protoc-gen-grpc-kotlin.jar")} {
 			if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 				t.Fatal(err)
@@ -309,39 +385,88 @@ func TestPublish(t *testing.T) {
 			}
 		}
 	}
-	jvmRef := c.Reference("grpc/kotlin", "v1.5.0")
-	p.PB, pbLog = fakeTool(t, dir, "pb3", jvmRef+"@sha256:3333 unchanged\\n")
+	p.Trees = jvmTrees
 	if err := p.Publish(context.Background(), "grpc/kotlin", "v1.5.0"); err != nil {
 		t.Fatal(err)
 	}
-	args = logOf(pbLog)
-	for _, want := range []string{"--entrypoint /jre/bin/java --entrypoint -Djdk.lang.Process.launchMechanism=FORK --entrypoint -jar --entrypoint protoc-gen-grpc-kotlin.jar", "--base linux/amd64=gcr.io/distroless/cc-debian13@sha256:linuxamd640000"} {
-		if !strings.Contains(string(args), want) {
-			t.Errorf("the jvm build's arguments lack %q: %q", want, args)
+	jvmTag, _ := name.NewTag(c.Reference("grpc/kotlin", "v1.5.0"))
+	jvmIdx, err := remote.Index(jvmTag, remote.WithAuth(authn.Anonymous))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jvmMan, _ := jvmIdx.IndexManifest()
+	var linuxDigest v1.Hash
+	for _, d := range jvmMan.Manifests {
+		if d.Platform != nil && d.Platform.OS == "linux" && d.Platform.Architecture == "amd64" {
+			linuxDigest = d.Digest
+			break
 		}
 	}
-	if strings.Contains(string(args), "--executable") {
-		t.Errorf("a file marked executable beside the program: %q", args)
+	jvmLinuxImg, err := jvmIdx.Image(linuxDigest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The go kind takes no base.
+	jvmCfg, _ := jvmLinuxImg.ConfigFile()
+	wantJvmArgv := []string{"/jre/bin/java", "-Djdk.lang.Process.launchMechanism=FORK", "-jar", "protoc-gen-grpc-kotlin.jar"}
+	if !reflect.DeepEqual(jvmCfg.Config.Entrypoint, wantJvmArgv) {
+		t.Errorf("jvm entrypoint = %v, want %v", jvmCfg.Config.Entrypoint, wantJvmArgv)
+	}
+	jvmLayers, _ := jvmLinuxImg.Layers()
+	if len(jvmLayers) != 2 {
+		t.Fatalf("jvm linux layers = %d, want 2", len(jvmLayers))
+	}
+	rc, err := jvmLayers[1].Uncompressed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes := map[string]int64{}
+	tr := tar.NewReader(rc)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes[hdr.Name] = hdr.Mode
+	}
+	rc.Close()
+	if modes["jre/bin/java"] != 0o755 || modes["protoc-gen-grpc-kotlin.jar"] != 0o644 {
+		t.Errorf("jvm layer modes = %v, want java=0755 jar=0644", modes)
+	}
+
+	// The go kind takes no base even on Linux.
+	goTrees := filepath.Join(dir, "go-trees")
 	for _, pl := range c.Plugins["protocolbuffers/go"].PlatformsOf() {
 		goos, arch, _ := strings.Cut(pl, "/")
-		d := filepath.Join(trees, goos+"-"+arch)
+		d := filepath.Join(goTrees, goos+"-"+arch)
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(d, "protoc-gen-go"), []byte("x"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(d, "protoc-gen-go"), []byte("go-"+pl), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	goRef := c.Reference("protocolbuffers/go", "v1.36.12")
-	p.PB, pbLog = fakeTool(t, dir, "pb2", goRef+"@sha256:2222 unchanged\\n")
+	p.Trees = goTrees
 	if err := p.Publish(context.Background(), "protocolbuffers/go", "v1.36.12"); err != nil {
 		t.Fatal(err)
 	}
-	args = logOf(pbLog)
-	if strings.Contains(string(args), "--base") {
-		t.Errorf("a base for the go kind: %q", args)
+	goTag, _ := name.NewTag(c.Reference("protocolbuffers/go", "v1.36.12"))
+	goIdx, err := remote.Index(goTag, remote.WithAuth(authn.Anonymous))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goMan, _ := goIdx.IndexManifest()
+	for _, desc := range goMan.Manifests {
+		img, err := goIdx.Image(desc.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		layers, _ := img.Layers()
+		if len(layers) != 1 {
+			t.Errorf("go kind %s/%s has %d layers, want 1 (no base)", desc.Platform.OS, desc.Platform.Architecture, len(layers))
+		}
 	}
 }
 

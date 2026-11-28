@@ -5,7 +5,7 @@
 #
 # Every kind produces, per platform, the tree the image's process
 # runs from: for most kinds one file, the entrypoint at the tree's
-# root, which `pb plugin build` packages as the image's
+# root, which `ocifs.Publish` packages as the image's
 # `/<entrypoint>`; a runtime program ships its runtime beside it (a
 # jvm recipe's `jre/`, a runtime node recipe's `node` beside the
 # package under `app/`, a python recipe's `python/` beside it). Where
@@ -208,7 +208,7 @@ plugins:
   # Built with upstream's `remote_plugin` tag, as buf builds it: the
   # tag turns off the options reading a file beside the plugin (`base`,
   # `override`) with a message saying so, and an oci plugin pb runs
-  # sees the image's filesystem alone (pb's plugin-execution.md).
+  # sees the image's filesystem alone (pb's generation.md).
   community/sudorandom-connect-openapi:
     source: https://github.com/sudorandom/protoc-gen-connect-openapi
     kind: go

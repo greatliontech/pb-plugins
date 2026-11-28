@@ -1,8 +1,8 @@
 // Package pipeline is the publishing pipeline's logic: the plan of
-// what to build, the publish of one plugin version through `pb plugin
-// build` and cosign, and the bump discovering upstream versions. The
-// workflows call each through the catalog command and carry no logic
-// of their own.
+// what to build, the publish of one plugin version through
+// ocifs.Publish and cosign, and the bump discovering upstream
+// versions. The workflows call each through the catalog command and
+// carry no logic of their own.
 package pipeline
 
 import (

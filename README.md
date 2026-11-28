@@ -5,11 +5,11 @@ recipes may change without notice.
 
 The plugin catalog behind `ghcr.io/greatliontech/pb-plugins`: buf's
 plugin names, each built from a recipe of this repository's own and
-published as a plugin image pb runs (`pb`'s `plugin-execution.md` and
-`plugin-publish.md`), one manifest list per version over every
+published as an OCI plugin image `pb` runs (`pb`'s `generation.md` and
+`provenance.md`), one manifest list per version over every
 platform the plugin serves, signed keyless. No Dockerfile and no
-container engine take part: `pb plugin build` packages the
-executables the recipes produce.
+container engine take part: `ocifs.Publish` packages the
+executables the recipes produce directly in Go.
 
 ## Layout
 
@@ -139,15 +139,14 @@ refused rather than published to load on the runner alone.
   builds its platforms and publishes in one job; a native kind builds
   one tree job per platform on that platform's runner, and a publish
   job downloads them once all are built. Publishing is `catalog
-  publish`: `pb plugin build` composed from the catalog, then `cosign
+  publish`: `ocifs.Publish` composed from the catalog, then `cosign
   sign --recursive` keyless over the list's digest where no signature
   tag exists yet. A published tag is never rebuilt: the plan leaves
   a signed one out, a published but unsigned one (a run that died
-  between the two) is signed as it stands, and pb refuses to publish
-  over a tag in any case; a published tree is the pipeline's at its
-  publish, so a rule the pipeline gains later reaches the versions
-  published after it. pb itself is built from its repository at the
-  commit the `PB_COMMIT` variable names.
+  between the two) is signed as it stands, and `ocifs.Publish` refuses
+  to overwrite an existing tag pointing to a different digest; a
+  published tree is the pipeline's at its publish, so a rule the
+  pipeline gains later reaches the versions published after it.
 - `bump` (weekly, or by hand): `catalog bump` appends the versions
   upstream has above each plugin's highest and opens a pull request;
   merging publishes them. Versions below the highest are never
@@ -168,15 +167,15 @@ asset is reported as missing.
 ## Trust
 
 Every list and image is signed by the `publish` workflow's identity.
-A pb trust policy accepts the catalog with
+A `pb` trust policy (`pb.yaml` or `pb.work`) accepts the catalog with
 
 ```yaml
-plugins:
-  - prefix: ghcr.io/greatliontech/pb-plugins/
-    require: true
-    identity:
-      san: https://github.com/greatliontech/pb-plugins/.github/workflows/publish.yaml@refs/heads/main
+trust:
+  plugins:
+    - prefix: ghcr.io/greatliontech/pb-plugins/
+      posture: require-provenance
       issuer: https://token.actions.githubusercontent.com
+      san: https://github.com/greatliontech/pb-plugins/.github/workflows/publish.yaml@refs/heads/main
 ```
 
 ## Running the tool by hand
@@ -189,6 +188,6 @@ go run ./cmd/catalog publish protocolbuffers/go v1.36.12 --trees trees
 ```
 
 `tree` for a `bazel` recipe builds the host's platform alone;
-`publish` needs a tree for every platform the plugin serves, `pb` and
-`cosign` on the path, and the registry's credentials in the ambient
-credential store.
+`publish` needs a tree for every platform the plugin serves, `cosign`
+on the path, and the registry's credentials in the ambient credential
+store.
