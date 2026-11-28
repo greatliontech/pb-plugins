@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/greatliontech/pb-plugins/internal/catalog"
 	"github.com/greatliontech/pb-plugins/internal/endpoints"
@@ -45,14 +47,19 @@ func buildPython(ctx context.Context, c *catalog.Catalog, name string, p *catalo
 	if err != nil {
 		return err
 	}
+	cutoff, err := pypiReleaseCutoff(ctx, p.Pypi, strings.TrimPrefix(version, "v"))
+	if err != nil {
+		return err
+	}
 	for _, pl := range platforms {
 		tree := TreeDir(out, pl)
 		app := filepath.Join(tree, "app")
 		// uv under no configuration of the host's: its files passed
 		// over, its variables dropped from the environment, the
-		// index named, so the image holds PyPI's packages whatever
-		// the runner holds.
-		if err := runIn(ctx, tree, environWithout("UV_"), uv, "pip", "install", "--no-config", "--default-index", endpoints.PyPISimple, "--python", hostPython, "--python-platform", pythonTriple(pl), "--python-version", pyVersion, "--only-binary", ":all:", "--no-cache", "--target", app, p.Pypi+"=="+strings.TrimPrefix(version, "v")); err != nil {
+		// index named, and dependencies bounded to the release's own
+		// PyPI publish timestamp so later incompatible transitive
+		// releases never break historical plugin versions.
+		if err := runIn(ctx, tree, environWithout("UV_"), uv, "pip", "install", "--no-config", "--default-index", endpoints.PyPISimple, "--exclude-newer", cutoff, "--python", hostPython, "--python-platform", pythonTriple(pl), "--python-version", pyVersion, "--only-binary", ":all:", "--no-cache", "--target", app, p.Pypi+"=="+strings.TrimPrefix(version, "v")); err != nil {
 			return err
 		}
 		// The scripts uv writes under app/bin run nothing here: their
@@ -78,6 +85,44 @@ func buildPython(ctx context.Context, c *catalog.Catalog, name string, p *catalo
 		}
 	}
 	return nil
+}
+
+// pypiReleaseCutoff reads the latest upload_time_iso_8601 among the
+// release's artifacts on PyPI and adds one hour of slack (covering
+// co-released companion packages published later in the same upstream
+// CI release run while excluding breaking releases published days or
+// weeks afterward).
+func pypiReleaseCutoff(ctx context.Context, pypiPkg, number string) (string, error) {
+	url := endpoints.PyPI + "/" + pypiPkg + "/" + number + "/json"
+	body, err := web.Get(ctx, url, map[string]string{"User-Agent": endpoints.UserAgent})
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		URLs []struct {
+			UploadTime string `json:"upload_time_iso_8601"`
+		} `json:"urls"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return "", fmt.Errorf("%s: %w", url, err)
+	}
+	var latest time.Time
+	for _, u := range doc.URLs {
+		if u.UploadTime == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, u.UploadTime)
+		if err != nil {
+			return "", fmt.Errorf("%s: invalid upload_time_iso_8601 %q: %w", url, u.UploadTime, err)
+		}
+		if t.After(latest) {
+			latest = t
+		}
+	}
+	if latest.IsZero() {
+		return "", fmt.Errorf("%s: release lists no upload_time_iso_8601", url)
+	}
+	return latest.Add(time.Hour).UTC().Format(time.RFC3339), nil
 }
 
 // pythonTriple is the platform as python-build-standalone and uv

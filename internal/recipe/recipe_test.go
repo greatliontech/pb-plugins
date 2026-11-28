@@ -2112,14 +2112,22 @@ func TestBuildPython(t *testing.T) {
 			w.Write(uvTar)
 		case "/0.0.1/uv-x86_64-unknown-linux-gnu.tar.gz.sha256":
 			fmt.Fprint(w, strings.Repeat("0", 64)+"  uv-x86_64-unknown-linux-gnu.tar.gz\n")
+		case "/p-x/1.0.0/json":
+			if !strings.Contains(r.Header.Get("User-Agent"), "pb-plugins") {
+				http.Error(w, "missing user-agent", http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"urls":[{"upload_time_iso_8601":"2026-09-04T17:23:32.427553+02:00"},{"upload_time_iso_8601":"2026-09-04T15:23:30.096206Z"},{"upload_time_iso_8601":""}]}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
-	savedPy, savedUv, savedIndex := endpoints.PythonStandalone, endpoints.Uv, endpoints.PyPISimple
-	endpoints.PythonStandalone, endpoints.Uv, endpoints.PyPISimple = srv.URL, srv.URL, srv.URL+"/simple"
-	defer func() { endpoints.PythonStandalone, endpoints.Uv, endpoints.PyPISimple = savedPy, savedUv, savedIndex }()
+	savedPy, savedUv, savedPyPI, savedIndex := endpoints.PythonStandalone, endpoints.Uv, endpoints.PyPI, endpoints.PyPISimple
+	endpoints.PythonStandalone, endpoints.Uv, endpoints.PyPI, endpoints.PyPISimple = srv.URL, srv.URL, srv.URL, srv.URL+"/simple"
+	defer func() {
+		endpoints.PythonStandalone, endpoints.Uv, endpoints.PyPI, endpoints.PyPISimple = savedPy, savedUv, savedPyPI, savedIndex
+	}()
 	// A UV_ variable of the host's does not reach uv, in any case.
 	t.Setenv("UV_INDEX_URL", "https://planted.example/simple")
 	t.Setenv("uv_extra_index_url", "https://planted.example/simple")
@@ -2144,7 +2152,7 @@ func TestBuildPython(t *testing.T) {
 	}
 	for i, pl := range platforms {
 		tree := TreeDir(out, pl)
-		want := "pip install --no-config --default-index " + srv.URL + "/simple --python " + hostPython + " --python-platform " + pythonTriple(pl) + " --python-version 3.13.16 --only-binary :all: --no-cache --target " + filepath.Join(tree, "app") + " p-x==1.0.0 uvenv="
+		want := "pip install --no-config --default-index " + srv.URL + "/simple --exclude-newer 2026-09-04T16:23:32Z --python " + hostPython + " --python-platform " + pythonTriple(pl) + " --python-version 3.13.16 --only-binary :all: --no-cache --target " + filepath.Join(tree, "app") + " p-x==1.0.0 uvenv="
 		if lines[i] != want {
 			t.Errorf("%s: uv's call %q, wanted %q", pl, lines[i], want)
 		}
@@ -2222,6 +2230,42 @@ func TestBuildPython(t *testing.T) {
 	c.Toolchains["python"] = "3.13.16+11111111"
 	if err := Build(context.Background(), c, "a/b", "v1.0.0", platforms[:1], t.TempDir()); err == nil || !strings.Contains(err.Error(), `"deadbeef  cpython-x.tar.gz" is no sha256 and a name`) {
 		t.Errorf("a checksum of another shape: %v", err)
+	}
+}
+
+func TestPypiReleaseCutoff(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("User-Agent"), "pb-plugins") {
+			http.Error(w, "missing user-agent", http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/pkg/1.0.0/json":
+			fmt.Fprint(w, `{"urls":[{"upload_time_iso_8601":""},{"upload_time_iso_8601":"2026-09-04T17:23:32.427553+02:00"},{"upload_time_iso_8601":"2026-09-04T15:23:30.096206Z"}]}`)
+		case "/pkg/bad-json/json":
+			fmt.Fprint(w, `{not-json`)
+		case "/pkg/bad-time/json":
+			fmt.Fprint(w, `{"urls":[{"upload_time_iso_8601":"not-a-timestamp"}]}`)
+		case "/pkg/empty/json":
+			fmt.Fprint(w, `{"urls":[{"upload_time_iso_8601":""}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	saved := endpoints.PyPI
+	endpoints.PyPI = srv.URL
+	defer func() { endpoints.PyPI = saved }()
+
+	ctx := context.Background()
+	got, err := pypiReleaseCutoff(ctx, "pkg", "1.0.0")
+	if err != nil || got != "2026-09-04T16:23:32Z" {
+		t.Fatalf("pypiReleaseCutoff = %q, %v; want 2026-09-04T16:23:32Z", got, err)
+	}
+	for _, ver := range []string{"missing", "bad-json", "bad-time", "empty"} {
+		if _, err := pypiReleaseCutoff(ctx, "pkg", ver); err == nil {
+			t.Errorf("expected error for %s, got nil", ver)
+		}
 	}
 }
 
