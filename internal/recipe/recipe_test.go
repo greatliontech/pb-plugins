@@ -1820,9 +1820,9 @@ func TestNodeRuntimeLive(t *testing.T) {
 	}
 }
 
-// The rust kind installs connectrpc/rust's crate on this host and
-// lays its executable down (network: crates.io; cargo, with the
-// musl target installed on linux). Runs where PBPLUGINS_LIVE is set.
+// The rust kind installs each rust plugin's crate on this host and
+// lays its executable down (network: crates.io; cargo, with the musl
+// target installed on linux). Runs where PBPLUGINS_LIVE is set.
 func TestRustKindLive(t *testing.T) {
 	if os.Getenv("PBPLUGINS_LIVE") == "" {
 		t.Skip("PBPLUGINS_LIVE unset")
@@ -1831,12 +1831,18 @@ func TestRustKindLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := t.TempDir()
-	if err := Build(context.Background(), c, "connectrpc/rust", "v0.9.0", []string{Host()}, out); err != nil {
-		t.Fatal(err)
-	}
-	if fi, err := os.Stat(filepath.Join(TreeDir(out, Host()), "protoc-gen-connect-rust")); err != nil || fi.Size() == 0 {
-		t.Errorf("the tree: %v", err)
+	for _, tc := range []struct{ plugin, version, entrypoint string }{
+		{"connectrpc/rust", "v0.9.0", "protoc-gen-connect-rust"},
+		{"anthropics/connect-rust", "v0.7.0", "protoc-gen-connect-rust"},
+		{"anthropics/buffa", "v0.9.2", "protoc-gen-buffa"},
+	} {
+		out := t.TempDir()
+		if err := Build(context.Background(), c, tc.plugin, tc.version, []string{Host()}, out); err != nil {
+			t.Fatalf("%s %s: %v", tc.plugin, tc.version, err)
+		}
+		if fi, err := os.Stat(filepath.Join(TreeDir(out, Host()), tc.entrypoint)); err != nil || fi.Size() == 0 {
+			t.Errorf("%s %s: the tree: %v", tc.plugin, tc.version, err)
+		}
 	}
 }
 

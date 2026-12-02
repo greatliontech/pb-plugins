@@ -333,6 +333,22 @@ plugins:
     # types live in.
     parameter: extern_path=.=crate::proto
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+  # connect-rust before its move to connectrpc; its last release
+  # under anthropics the one published.
+  anthropics/connect-rust:
+    source: https://github.com/connectrpc/connect-rust
+    kind: rust
+    crate: connectrpc-codegen
+    entrypoint: protoc-gen-connect-rust
+    parameter: extern_path=.=crate::proto
+    platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+    frozen: true
+  anthropics/buffa:
+    source: https://github.com/anthropics/buffa
+    kind: rust
+    crate: protoc-gen-buffa
+    entrypoint: protoc-gen-buffa
+    platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
 
   # kind release: an executable an upstream GitHub release ships
   # prebuilt, one asset per platform it ships for, the member named

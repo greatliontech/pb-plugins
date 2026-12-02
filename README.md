@@ -32,8 +32,8 @@ executables the recipes produce directly in Go.
 ## Membership
 
 The catalog mirrors buf's registry by owner: every plugin under
-`protocolbuffers`, `grpc`, `connectrpc`, `bufbuild`, `grpc-ecosystem`
-and `pluginrpc`, and of the rest `apple/swift`,
+`protocolbuffers`, `grpc`, `connectrpc`, `bufbuild`, `grpc-ecosystem`,
+`pluginrpc` and `anthropics`, and of the rest `apple/swift`,
 `community/scalapb-scala`, `community/scalapb-zio-grpc`,
 `community/planetscale-vtprotobuf` and the community generators the
 `go` and `node` kinds build. A plugin enters when its kind exists,
