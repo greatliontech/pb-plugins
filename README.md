@@ -1,176 +1,61 @@
-# pb-plugins
+# `pb-plugins`
 
-**wip** — work in progress: nothing here is released, tags and
-recipes may change without notice.
+> [!IMPORTANT]
+> **Work in progress (`wip`)**: Nothing here is formally released yet; tags and recipes may change without notice.
 
-The plugin catalog behind `ghcr.io/greatliontech/pb-plugins`: buf's
-plugin names, each built from a recipe of this repository's own and
-published as an OCI plugin image `pb` runs (`pb`'s `generation.md` and
-`provenance.md`), one manifest list per version over every
-platform the plugin serves, signed keyless. No Dockerfile and no
-container engine take part: `ocifs.Publish` packages the
-executables the recipes produce directly in Go.
+`pb-plugins` is the reproducible multi-platform OCI code-generation plugin catalog behind `ghcr.io/greatliontech/pb-plugins` — packaging **73 Protocol Buffers plugins** across `78` version tags for [`pb`](https://github.com/greatliontech/pb).
 
-## Layout
+Every plugin mirrors its upstream Buf Schema Registry (`buf.build/<owner>/<plugin>`) name 1-to-1, publishes a single multi-platform OCI image index per version, and is signed keyless with Sigstore OIDC in GitHub Actions. No Dockerfile and no container daemon take part: `ocifs.Publish` assembles deterministic OCI layers directly in Go.
 
-- `catalog.yaml` — the plugins: upstream, recipe kind, entrypoint,
-  platforms served, and the recipe's parameters; the registry, the
-  `base` image, the `toolchains` the pipeline pins by kind (each one
-  exact release) and the `sdks` it installs beside them on linux,
-  pinned by checksum.
-- `plugins/<owner>/<plugin>/versions` — the tags published, one per
-  line ascending, in buf's spelling (`v1.36.12`; `v36.2` where
-  upstream's releases carry two components). A recipe's own files
-  lie under `plugins/<owner>/<plugin>/files`, copied into the source
-  tree at the directory the recipe's `files` names
-  (`plugins/protocolbuffers/csharp/files/` holds the `cc_binary`
-  protobuf does not ship).
-- `cmd/catalog` — the tool the workflows run: `check`, `plan`,
-  `tree`, `publish`, `bump`; `toolchain`, `target` and `sdk` read
-  what a runner installs for a kind.
+---
 
-## Membership
+## Contents
 
-The catalog mirrors buf's registry by owner: every plugin under
-`protocolbuffers`, `grpc`, `connectrpc`, `bufbuild`, `grpc-ecosystem`,
-`pluginrpc` and `anthropics`, and of the rest `apple/swift`,
-`community/scalapb-scala`, `community/scalapb-zio-grpc`,
-`community/planetscale-vtprotobuf` and the community generators the
-`go` and `node` kinds build. A plugin enters when its kind exists,
-the kinds below. A plugin that is a program for a runtime rather
-than one executable (a jar, a Python package) ships the runtime in
-its image beside the program, the image's process the runtime's
-launcher over it, never compiled to a native executable here; ScalaPB's protoc-gen-scala
-is such a program, served from the jar Maven publishes for every
-version, as buf serves it.
+- [Using `pb-plugins` in `pb.yaml`](#using-pb-plugins-in-pbyaml)
+- [Platforms & Sandbox Execution](#platforms--sandbox-execution)
+- [Plugin Catalog (73 Plugins)](#plugin-catalog-73-plugins)
+  - [Core Protocol Buffers (`protocolbuffers/*`)](#core-protocol-buffers-protocolbuffers)
+  - [Connect RPC (`connectrpc/*`)](#connect-rpc-connectrpc)
+  - [gRPC (`grpc/*`)](#grpc-grpc)
+  - [gRPC-Gateway & OpenAPI (`grpc-ecosystem/*`)](#grpc-gateway--openapi-grpc-ecosystem)
+  - [Protobuf-ES, Protoschema & Legacy PGV/Connect (`bufbuild/*`)](#protobuf-es-protoschema--legacy-pgvconnect-bufbuild)
+  - [Rust `buffa` (`anthropics/*`)](#rust-buffa-anthropics)
+  - [Swift Protobuf (`apple/*`)](#swift-protobuf-apple)
+  - [PluginRPC (`pluginrpc/*`)](#pluginrpc-pluginrpc)
+  - [Community Generators (`community/*`)](#community-generators-community)
+- [Maintainer Reference](#maintainer-reference)
+  - [Repository Layout](#repository-layout)
+  - [Recipe Kinds](#recipe-kinds)
+  - [Build, Probe & Linking Invariants](#build-probe--linking-invariants)
+  - [CI, Bump & Publish Pipelines](#ci-bump--publish-pipelines)
+  - [Running `cmd/catalog` Locally](#running-cmdcatalog-locally)
 
-## Recipe kinds
+---
 
-| kind | produces | platforms | discovery |
-|---|---|---|---|
-| `go` | a Go main package cross-compiled with CGO disabled, one host for every platform | all six | the module proxy; the repository's releases where the recipe names a tag |
-| `node` | an npm package's executable compiled by bun into one standalone executable per platform, one host for every platform; a package needing its files on disk or a native addon runs under node's own runtime instead (`runtime`, with `script`, the executable's path within the package as its `bin` names it): node's binary bundled for every platform from nodejs.org at the checksums it publishes (`toolchains`), the package and its dependencies under `app/`, the image's process `/node app/node_modules/<package>/<script>`; the install runs on the host, so an addon serves where the package ships it for every platform itself, one fetched per platform at install serving the host alone | all six; a runtime recipe those its package's addons cover | the npm registry |
-| `release` | the executable upstream ships prebuilt, one asset per platform: a GitHub release's, or at a URL wherever upstream publishes (Maven Central, a project's binary host), the asset an archive holding it or the executable itself (an executable of its platform and architecture, by its header), a digest upstream publishes beside it verified where it publishes one | the assets upstream ships | the repository's releases, Maven Central's metadata or the npm registry, as the recipe says |
-| `bazel` | a C++ target built by bazel on a runner of the platform itself | linux and darwin on both architectures, windows/amd64 (no bazel C++ toolchain is established for windows/arm64) | the repository's releases |
-| `swift` | a SwiftPM product built by swift at the repository's tag on a runner of the platform itself, with the toolchain the catalog pins (`toolchains`), with swift.org's static Linux SDK on linux so the executable is static (held to be before it is laid down, its symbols stripped), resolved to the lockfile the package commits where it commits one | linux and darwin on both architectures (no upstream builds its generator on windows) | the repository's releases |
-| `dart` | a Dart package's script compiled by `dart compile exe` at the repository's tag on a runner of the platform itself, with the SDK the catalog pins (`toolchains`), its dependencies resolved by pub as the manifest allows | all six | the repository's releases |
-| `jvm` | a jar from Maven Central at its coordinates (`maven`, a `classifier` and an `extension` where the file bears them), verified against the digest Maven publishes beside it (`checksum`: its sha256 where it has one, its sha1 for every artifact), bundled with a runtime jlink'd for every platform on one host from the pinned JDK's modules (`toolchains`, Temurin's release, its assets at Adoptium's checksums; `modules` where the kind's own list does not serve), the image's process `/jre/bin/java -jar <jar>` with the jar named relative to the working directory, the tree's root, processes forked rather than spawned through the runtime's helper | all six | Maven Central's metadata |
-| `python` | a PyPI package's console script (`pypi`, the package; the entrypoint the script's name among the package's console scripts) run by the standalone CPython build bundled for every platform from python-build-standalone at the release the catalog pins (`toolchains`, CPython's version and the release tag, the assets at the checksums the release publishes), the package and its dependencies installed per platform by uv (`toolchains`, at its published checksum) from PyPI's index bounded to the release's own PyPI publish timestamp (`--exclude-newer`) under no configuration of the host's, which picks that platform's wheels and reads the dependencies' markers for it, under `app/`; the interpreter laid down as `python/bin/python3` on every platform, no link in the tree; the image's process `/python/bin/python3 -I app/<entrypoint>.py`, the launcher written from the console script's entry | all six; a recipe those its package's and its dependencies' wheels cover | PyPI |
-| `rust` | a crate's executable installed by cargo on a runner of the platform itself, with the toolchain the catalog pins (`toolchains`), for the musl target on linux so the executable is static (held to be before it is laid down; a crate whose C dependencies need a musl C toolchain beyond the runner's compiler fails its tree job), locked to the lockfile the crate publishes (one without is refused) | all six | crates.io |
+## Using `pb-plugins` in `pb.yaml`
 
-Every kind's trees are held to the plugin protocol before they are
-handed on: the tree of the platform the build runs on answers a probe
-— one proto3 file with a message pair and a service, the request a
-generator acts on — with a response holding a file; a tree that writes
-nothing, or no response, or exits non-zero, or answers with an error
-of its own, fails the build. A plugin generating only for options the
-probe's file lacks — or for an import that carries them — is marked
-`silent` in the catalog: its response holds no file, and bytes all
-the same (its features, as every generator's framework writes them).
-A plugin that refuses to run without a parameter — one naming where
-its generated code's types live — names one as the recipe's
-`parameter`, which the probe's request carries; it is the probe's
-alone, no default a consumer's generation
-sees. A go recipe's `tags` are its build tags.
-A go recipe whose tags the module proxy does not
-list — unprefixed tags, or a nested module the repository releases
-under its root's tags — names its `repository`, a `tag` template and
-the module's `dir` in the repository (`.` for the root) in place of
-a `module`: its versions are the repository's releases, and the
-module is fetched at the tag's commit, which the proxy serves as a
-pseudo-version, its path read from the `go.mod` there — upstream's
-own fact, a nested module's major suffix among it. Such a build
-reads the repository through GitHub's API, a token in
-`GITHUB_TOKEN` authenticating it where set. A release recipe's
-`members` names a platform's member where upstream lays that
-platform's archive out differently from the rest. A plugin marked
-`frozen` takes no further version from the bump, the name's versions
-complete (a generator that left its module, or a name upstream
-released under before a move, the catalog serving the new name
-beside it); one naming a `line`
-(`v1`) takes versions of that major alone, upstream releasing
-another line beside it that carries the executable no more
-(grpc-swift's 2.x, whose generator moved to grpc-swift-protobuf).
+Reference any plugin as `ghcr.io/greatliontech/pb-plugins/<owner>/<plugin>:<version>` under `generate.plugins` (and optionally enforce keyless OIDC provenance offline under `trust.plugins`):
 
-The six platforms are pb's: `linux/amd64`, `linux/arm64`,
-`darwin/amd64`, `darwin/arm64`, `windows/amd64`, `windows/arm64`.
-A kind lays out, per platform, the tree the image's process runs
-from: for most kinds one file, the entrypoint at the tree's root,
-which the image carries as `/<entrypoint>`; for the `jvm` kind the
-runtime under `jre/` beside the jar, for a runtime `node` recipe
-node's binary beside the package under `app/`, for a `python` recipe
-the interpreter under `python/` beside the package and its launcher
-under `app/`, the image's process the runtime's launcher over it. The Linux
-executables of the `node`, `release`, `bazel`, `dart`, `jvm` and
-`python` kinds may link the platform's C library (dart's, java's
-and python's runtimes do), so their Linux
-trees are layered over the catalog's `base` (distroless `cc`, pinned
-by index digest and resolved to the platform's image at publish);
-the `go`, `rust` and `swift` kinds are static and take no base. On an `OS` sandbox row pb
-runs a Linux entrypoint only where it is static, so on such a host
-those kinds run under the docker runner while the go, rust and swift
-kinds' plugins run natively.
-A rust, swift or dart recipe, like a bazel one, builds on a runner
-of the platform itself: cargo installs the crate from crates.io,
-swift builds the package at its tag, dart compiles the package's
-script, for the host alone; a jvm recipe, a runtime node recipe and
-a python recipe build every platform on one host: jlink links each
-platform's runtime from that platform's modules, node's and
-CPython's binaries are prebuilt for every platform, uv installs a
-package for a platform other than the host's. The pipeline installs the kind's pinned
-toolchain on the runner first (rustup, swiftly, the Dart SDK from
-Google's archive at the checksum published beside it, the Temurin
-JDK from Adoptium at the checksum it publishes; a python recipe's
-interpreter and uv the build fetches for itself, at the checksums
-their releases publish, into the user's cache) and, on linux,
-what makes the executable static beside it
-(cargo's musl target, swift.org's static Linux SDK at the checksum
-the catalog pins, held equal to the one swift.org publishes). A
-darwin tree is held to bind to the system's libraries or its own —
-through a run path relative to the image, as a bundled runtime's
-launcher binds its libraries — alone before it is laid down, so a
-toolchain's library reached through a search path elsewhere is
-refused rather than published to load on the runner alone.
-
-## Pipeline
-
-- `publish` (push to `main`, or by hand): `catalog plan` lists the
-  versions the registry holds no signed list for; a cross-building kind
-  builds its platforms and publishes in one job; a native kind builds
-  one tree job per platform on that platform's runner, and a publish
-  job downloads them once all are built. Publishing is `catalog
-  publish`: `ocifs.Publish` composed from the catalog, then `cosign
-  sign --recursive` keyless over the list's digest where no signature
-  tag exists yet. A published tag is never rebuilt: the plan leaves
-  a signed one out, a published but unsigned one (a run that died
-  between the two) is signed as it stands, and `ocifs.Publish` refuses
-  to overwrite an existing tag pointing to a different digest; a
-  published tree is the pipeline's at its publish, so a rule the
-  pipeline gains later reaches the versions published after it.
-- `bump` (weekly, or by hand): `catalog bump` appends the versions
-  upstream has above each plugin's highest and opens a pull request;
-  merging publishes them. Versions below the highest are never
-  backfilled by the bump; a version enters by hand.
-- `CI` (pull requests): format, vet, the catalog's validation and the
-  tests, the live recipe tests included on every row, each building
-  its own platform's trees.
-
-Every fetch the tool makes (an upstream's archive, its metadata, a
-published checksum) is repeated where upstream refuses it for the
-moment — 429, or a 5xx — up to five times, after the wait the server
-names where it names one within a minute (a longer ask is final),
-else doubling from a second; any other refusal, and a request that
-gets no answer at all, is final at once, so a throttled runner
-builds and publishes what a later request answers and a missing
-asset is reported as missing.
-
-## Trust
-
-Every list and image is signed by the `publish` workflow's identity.
-A `pb` trust policy (`pb.yaml` or `pb.work`) accepts the catalog with
-
-```yaml
+```yaml title="pb.yaml"
+# yaml-language-server: $schema=https://greatliontech.github.io/pb/schemas/pb.schema.json
+module: github.com/acme/orders
+root: proto
+generate:
+  clean: true
+  plugins:
+    - ref: ghcr.io/greatliontech/pb-plugins/protocolbuffers/go:v1.36.12
+      out: gen/go
+      opt: paths=source_relative
+    - ref: ghcr.io/greatliontech/pb-plugins/connectrpc/go:v1.21.0
+      out: gen/go
+      opt: paths=source_relative
+  overrides:
+    - files:
+        - "**/*.proto"
+      option: go_package
+      cel: "\"github.com/acme/orders/gen/go/\" + dir(file)"
 trust:
+  posture: allow-unsigned
   plugins:
     - prefix: ghcr.io/greatliontech/pb-plugins/
       posture: require-provenance
@@ -178,16 +63,191 @@ trust:
       san: https://github.com/greatliontech/pb-plugins/.github/workflows/publish.yaml@refs/heads/main
 ```
 
-## Running the tool by hand
+Pin manifest-list digests and Sigstore provenance in `pb.lock` and generate code:
 
+```sh
+pb dep tidy
+pb generate
 ```
+
+When migrating an existing Buf project with `pb migrate`, all 73 `buf.build/<owner>/<plugin>` remote plugin references translate automatically onto `ghcr.io/greatliontech/pb-plugins/<owner>/<plugin>:<tag>`.
+
+---
+
+## Platforms & Sandbox Execution
+
+`pb-plugins` targets `pb`'s six platforms: **`linux/amd64`**, **`linux/arm64`**, **`darwin/amd64`**, **`darwin/arm64`**, **`windows/amd64`**, and **`windows/arm64`**.
+
+- **Baseless / static-Linux plugins (`go`, `rust`, and `swift` kinds)**: Carry no base image (`/` holds the plugin executable alone, statically linked on Linux) and execute natively inside `pb`'s OS sandbox on every host tier — including Linux `Strong` (userns + seccomp), Linux `OS` (Landlock + seccomp, where unprivileged user namespaces are disabled), macOS Seatbelt, and Windows AppContainer + Job Object.
+- **Base-layered / bundled-runtime plugins (`node`, `release`, `bazel`, `dart`, `jvm`, and `python` kinds)**: Layer Linux trees atop digest-pinned distroless `cc` (`gcr.io/distroless/cc-debian13`) and bundle self-contained runtimes where required (`jre/` for `jvm`, `node` + `app/` for `node (runtime)`, `python/` + `app/` for `python`). They run natively on macOS, Windows, and Linux `Strong` userns+seccomp hosts; on Linux `OS`-tier hosts (where chroot/pivot_root into the base rootfs is unavailable without user namespaces), `pb`'s default `auto` runner runs them inside a hardened network-isolated `docker` or `podman` container (`--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges`) when a container engine is reachable.
+
+---
+
+## Plugin Catalog (73 Plugins)
+
+### Core Protocol Buffers (`protocolbuffers/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`protocolbuffers/cpp`](plugins/protocolbuffers/cpp/versions) | `v36.2` | `protoc-gen-cpp` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+| [`protocolbuffers/csharp`](plugins/protocolbuffers/csharp/versions) | `v36.2` | `protoc-gen-csharp` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+| [`protocolbuffers/dart`](plugins/protocolbuffers/dart/versions) | `v25.1.0` | `protoc-gen-dart` | `dart` | all 6 | [google/protobuf.dart](https://github.com/google/protobuf.dart) |
+| [`protocolbuffers/go`](plugins/protocolbuffers/go/versions) | `v1.36.12` | `protoc-gen-go` | `go` | all 6 | [protocolbuffers/protobuf-go](https://github.com/protocolbuffers/protobuf-go) |
+| [`protocolbuffers/java`](plugins/protocolbuffers/java/versions) | `v36.2` | `protoc-gen-java` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+| [`protocolbuffers/js`](plugins/protocolbuffers/js/versions) | `v4.0.3` | `protoc-gen-js` | `release` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf-javascript](https://github.com/protocolbuffers/protobuf-javascript) |
+| [`protocolbuffers/kotlin`](plugins/protocolbuffers/kotlin/versions) | `v36.2` | `protoc-gen-kotlin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+| [`protocolbuffers/objc`](plugins/protocolbuffers/objc/versions) | `v36.2` | `protoc-gen-objc` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+| [`protocolbuffers/php`](plugins/protocolbuffers/php/versions) | `v36.2` | `protoc-gen-php` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+| [`protocolbuffers/pyi`](plugins/protocolbuffers/pyi/versions) | `v36.2` | `protoc-gen-pyi` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+| [`protocolbuffers/python`](plugins/protocolbuffers/python/versions) | `v36.2` | `protoc-gen-python` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+| [`protocolbuffers/ruby`](plugins/protocolbuffers/ruby/versions) | `v36.2` | `protoc-gen-ruby` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf) |
+
+### Connect RPC (`connectrpc/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`connectrpc/dart`](plugins/connectrpc/dart/versions) | `v2.0.0` | `protoc-gen-connect-dart` | `dart` | all 6 | [connectrpc/connect-dart](https://github.com/connectrpc/connect-dart) |
+| [`connectrpc/es`](plugins/connectrpc/es/versions) | `v1.7.0` | `protoc-gen-connect-es` | `node` | all 6 | [connectrpc/connect-es](https://github.com/connectrpc/connect-es) |
+| [`connectrpc/go`](plugins/connectrpc/go/versions) | `v1.21.0` | `protoc-gen-connect-go` | `go` | all 6 | [connectrpc/connect-go](https://github.com/connectrpc/connect-go) |
+| [`connectrpc/gosimple`](plugins/connectrpc/gosimple/versions) | `v1.21.0` | `protoc-gen-connect-go` | `go` | all 6 | [connectrpc/connect-go](https://github.com/connectrpc/connect-go) — BSR alias plugin for `connectrpc/go` (`protoc-gen-connect-go`) |
+| [`connectrpc/kotlin`](plugins/connectrpc/kotlin/versions) | `v0.9.0` | `protoc-gen-connect-kotlin` | `jvm` | all 6 | [connectrpc/connect-kotlin](https://github.com/connectrpc/connect-kotlin) |
+| [`connectrpc/py`](plugins/connectrpc/py/versions) | `v0.12.1` | `protoc-gen-connectrpc` | `python` | all 6 | [connectrpc/connect-py](https://github.com/connectrpc/connect-py) |
+| [`connectrpc/python`](plugins/connectrpc/python/versions) | `v0.10.1` | `protoc-gen-connectrpc` | `go` | all 6 | [connectrpc/connect-python](https://github.com/connectrpc/connect-python) — Frozen; superseded by `connectrpc/py` |
+| [`connectrpc/query-es`](plugins/connectrpc/query-es/versions) | `v2.3.1` | `protoc-gen-connect-query` | `node` | all 6 | [connectrpc/connect-query-es](https://github.com/connectrpc/connect-query-es) |
+| [`connectrpc/rust`](plugins/connectrpc/rust/versions) | `v0.9.0` | `protoc-gen-connect-rust` | `rust` | all 6 | [connectrpc/connect-rust](https://github.com/connectrpc/connect-rust) — Requires `opt: extern_path=...` (e.g. `extern_path=.=crate::proto`) |
+| [`connectrpc/swift`](plugins/connectrpc/swift/versions) | `v1.2.3` | `protoc-gen-connect-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift) |
+| [`connectrpc/swift-mocks`](plugins/connectrpc/swift-mocks/versions) | `v1.2.3` | `protoc-gen-connect-swift-mocks` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift) |
+
+### gRPC (`grpc/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`grpc/cpp`](plugins/grpc/cpp/versions) | `v1.84.0` | `grpc_cpp_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
+| [`grpc/csharp`](plugins/grpc/csharp/versions) | `v1.84.0` | `grpc_csharp_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
+| [`grpc/go`](plugins/grpc/go/versions) | `v1.6.2` | `protoc-gen-go-grpc` | `go` | all 6 | [grpc/grpc-go](https://github.com/grpc/grpc-go) |
+| [`grpc/java`](plugins/grpc/java/versions) | `v1.84.0` | `protoc-gen-grpc-java` | `release` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc-java](https://github.com/grpc/grpc-java) |
+| [`grpc/kotlin`](plugins/grpc/kotlin/versions) | `v1.5.0` | `protoc-gen-grpc-kotlin` | `jvm` | all 6 | [grpc/grpc-kotlin](https://github.com/grpc/grpc-kotlin) |
+| [`grpc/node`](plugins/grpc/node/versions) | `v1.13.1` | `grpc_node_plugin` | `release` | `linux/amd64`, `linux/arm64`, `darwin/amd64`, `windows/amd64` | [grpc/grpc-node](https://github.com/grpc/grpc-node) |
+| [`grpc/objc`](plugins/grpc/objc/versions) | `v1.84.0` | `grpc_objective_c_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
+| [`grpc/php`](plugins/grpc/php/versions) | `v1.84.0` | `grpc_php_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
+| [`grpc/python`](plugins/grpc/python/versions) | `v1.84.0` | `grpc_python_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
+| [`grpc/ruby`](plugins/grpc/ruby/versions) | `v1.84.0` | `grpc_ruby_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
+| [`grpc/swift`](plugins/grpc/swift/versions) | `v1.27.6` | `protoc-gen-grpc-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [grpc/grpc-swift](https://github.com/grpc/grpc-swift) — `v1` release line (`v2+` moved to `grpc/swift-protobuf`) |
+| [`grpc/swift-protobuf`](plugins/grpc/swift-protobuf/versions) | `v2.4.1` | `protoc-gen-grpc-swift-2` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [grpc/grpc-swift-protobuf](https://github.com/grpc/grpc-swift-protobuf) |
+| [`grpc/web`](plugins/grpc/web/versions) | `v2.1.1` | `protoc-gen-grpc-web` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc-web](https://github.com/grpc/grpc-web) |
+
+### gRPC-Gateway & OpenAPI (`grpc-ecosystem/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`grpc-ecosystem/gateway`](plugins/grpc-ecosystem/gateway/versions) | `v2.31.0` | `protoc-gen-grpc-gateway` | `go` | all 6 | [grpc-ecosystem/grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway) |
+| [`grpc-ecosystem/openapiv2`](plugins/grpc-ecosystem/openapiv2/versions) | `v2.31.0` | `protoc-gen-openapiv2` | `go` | all 6 | [grpc-ecosystem/grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway) |
+| [`grpc-ecosystem/openapiv3`](plugins/grpc-ecosystem/openapiv3/versions) | `v2.31.0` | `protoc-gen-openapiv3` | `go` | all 6 | [grpc-ecosystem/grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway) |
+
+### Protobuf-ES, Protoschema & Legacy PGV/Connect (`bufbuild/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`bufbuild/connect-es`](plugins/bufbuild/connect-es/versions) | `v0.13.0` | `protoc-gen-connect-es` | `node` | all 6 | [bufbuild/connect-es](https://github.com/bufbuild/connect-es) — Legacy pre-`connectrpc` (v0) generator; prefer `bufbuild/es` (v2+) or `connectrpc/es` |
+| [`bufbuild/connect-go`](plugins/bufbuild/connect-go/versions) | `v1.10.0` | `protoc-gen-connect-go` | `go` | all 6 | [bufbuild/connect-go](https://github.com/bufbuild/connect-go) — Legacy pre-`connectrpc` package; prefer `connectrpc/go` |
+| [`bufbuild/connect-kotlin`](plugins/bufbuild/connect-kotlin/versions) | `v0.1.10` | `protoc-gen-connect-kotlin` | `jvm` | all 6 | [bufbuild/connect-kotlin](https://github.com/bufbuild/connect-kotlin) — Frozen; moved to `connectrpc/kotlin` |
+| [`bufbuild/connect-query`](plugins/bufbuild/connect-query/versions) | `v0.4.1` | `protoc-gen-connect-query` | `node` | all 6 | [bufbuild/connect-query](https://github.com/bufbuild/connect-query) — Legacy v0 generator; prefer `connectrpc/query-es` |
+| [`bufbuild/connect-swift`](plugins/bufbuild/connect-swift/versions) | `v0.7.0` | `protoc-gen-connect-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift) — Frozen; moved to `connectrpc/swift` |
+| [`bufbuild/connect-swift-mocks`](plugins/bufbuild/connect-swift-mocks/versions) | `v0.7.0` | `protoc-gen-connect-swift-mocks` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift) — Frozen; moved to `connectrpc/swift-mocks` |
+| [`bufbuild/connect-web`](plugins/bufbuild/connect-web/versions) | `v0.11.0` | `protoc-gen-connect-web` | `node` | all 6 | [bufbuild/connect-es](https://github.com/bufbuild/connect-es) — Legacy Connect-Web generator; prefer `bufbuild/es` |
+| [`bufbuild/es`](plugins/bufbuild/es/versions) | `v2.16.0` | `protoc-gen-es` | `node` | all 6 | [bufbuild/protobuf-es](https://github.com/bufbuild/protobuf-es) |
+| [`bufbuild/grpc-py`](plugins/bufbuild/grpc-py/versions) | `v0.4.0` | `protoc-gen-grpc-py` | `python` | all 6 | [bufbuild/protoc-gen-grpc-py](https://github.com/bufbuild/protoc-gen-grpc-py) |
+| [`bufbuild/knit-ts`](plugins/bufbuild/knit-ts/versions) | `v0.0.7` | `protoc-gen-knit-ts` | `node` (runtime) | all 6 | [bufbuild/knit-ts](https://github.com/bufbuild/knit-ts) |
+| [`bufbuild/protoschema-bigquery`](plugins/bufbuild/protoschema-bigquery/versions) | `v0.1.3` | `protoc-gen-bigquery` | `go` | all 6 | [bufbuild/protoschema-plugins](https://github.com/bufbuild/protoschema-plugins) — Frozen at `v0.1.3` (removed upstream in later releases) |
+| [`bufbuild/protoschema-jsonschema`](plugins/bufbuild/protoschema-jsonschema/versions) | `v0.6.0` | `protoc-gen-jsonschema` | `go` | all 6 | [bufbuild/protoschema-plugins](https://github.com/bufbuild/protoschema-plugins) |
+| [`bufbuild/protoschema-pubsub`](plugins/bufbuild/protoschema-pubsub/versions) | `v0.6.0` | `protoc-gen-pubsub` | `go` | all 6 | [bufbuild/protoschema-plugins](https://github.com/bufbuild/protoschema-plugins) |
+| [`bufbuild/py`](plugins/bufbuild/py/versions) | `v0.6.0` | `protoc-gen-py` | `python` | all 6 | [bufbuild/protobuf-py](https://github.com/bufbuild/protobuf-py) |
+| [`bufbuild/validate-cpp`](plugins/bufbuild/validate-cpp/versions) | `v1.3.3` | `protoc-gen-validate-cpp` | `go` | all 6 | [bufbuild/protoc-gen-validate](https://github.com/bufbuild/protoc-gen-validate) |
+| [`bufbuild/validate-go`](plugins/bufbuild/validate-go/versions) | `v1.3.3` | `protoc-gen-validate-go` | `go` | all 6 | [bufbuild/protoc-gen-validate](https://github.com/bufbuild/protoc-gen-validate) |
+| [`bufbuild/validate-java`](plugins/bufbuild/validate-java/versions) | `v1.3.3` | `protoc-gen-validate-java` | `go` | all 6 | [bufbuild/protoc-gen-validate](https://github.com/bufbuild/protoc-gen-validate) |
+
+### Rust `buffa` (`anthropics/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`anthropics/buffa`](plugins/anthropics/buffa/versions) | `v0.9.2` | `protoc-gen-buffa` | `rust` | all 6 | [anthropics/buffa](https://github.com/anthropics/buffa) |
+| [`anthropics/connect-rust`](plugins/anthropics/connect-rust/versions) | `v0.7.0` | `protoc-gen-connect-rust` | `rust` | all 6 | [connectrpc/connect-rust](https://github.com/connectrpc/connect-rust) — Frozen; moved to `connectrpc/rust` (requires `opt: extern_path=...`) |
+
+### Swift Protobuf (`apple/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`apple/swift`](plugins/apple/swift/versions) | `v1.38.1` | `protoc-gen-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [apple/swift-protobuf](https://github.com/apple/swift-protobuf) |
+
+### PluginRPC (`pluginrpc/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`pluginrpc/go`](plugins/pluginrpc/go/versions) | `v0.5.0` | `protoc-gen-pluginrpc-go` | `go` | all 6 | [pluginrpc/pluginrpc-go](https://github.com/pluginrpc/pluginrpc-go) |
+
+### Community Generators (`community/*`)
+
+| Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`community/chrusty-jsonschema`](plugins/community/chrusty-jsonschema/versions) | `v1.4.1` | `protoc-gen-jsonschema` | `go` | all 6 | [chrusty/protoc-gen-jsonschema](https://github.com/chrusty/protoc-gen-jsonschema) |
+| [`community/google-gnostic-openapi`](plugins/community/google-gnostic-openapi/versions) | `v0.7.1` | `protoc-gen-openapi` | `go` | all 6 | [google/gnostic](https://github.com/google/gnostic) |
+| [`community/mercari-grpc-federation`](plugins/community/mercari-grpc-federation/versions) | `v1.27.0` | `protoc-gen-grpc-federation` | `go` | all 6 | [mercari/grpc-federation](https://github.com/mercari/grpc-federation) |
+| [`community/mfridman-go-json`](plugins/community/mfridman-go-json/versions) | `v1.6.0` | `protoc-gen-go-json` | `go` | all 6 | [mfridman/protoc-gen-go-json](https://github.com/mfridman/protoc-gen-go-json) |
+| [`community/mitchellh-go-json`](plugins/community/mitchellh-go-json/versions) | `v1.1.0` | `protoc-gen-go-json` | `go` | all 6 | [mitchellh/protoc-gen-go-json](https://github.com/mitchellh/protoc-gen-go-json) |
+| [`community/planetscale-vtprotobuf`](plugins/community/planetscale-vtprotobuf/versions) | `v0.6.0` | `protoc-gen-go-vtproto` | `go` | all 6 | [planetscale/vtprotobuf](https://github.com/planetscale/vtprotobuf) |
+| [`community/pseudomuto-doc`](plugins/community/pseudomuto-doc/versions) | `v1.5.1` | `protoc-gen-doc` | `go` | all 6 | [pseudomuto/protoc-gen-doc](https://github.com/pseudomuto/protoc-gen-doc) |
+| [`community/roadrunner-server-php-grpc`](plugins/community/roadrunner-server-php-grpc/versions) | `v5.3.0` | `protoc-gen-php-grpc` | `go` | all 6 | [roadrunner-server/grpc](https://github.com/roadrunner-server/grpc) |
+| [`community/scalapb-scala`](plugins/community/scalapb-scala/versions) | `v0.11.20` | `protoc-gen-scala` | `jvm` | all 6 | [scalapb/ScalaPB](https://github.com/scalapb/ScalaPB) |
+| [`community/scalapb-zio-grpc`](plugins/community/scalapb-zio-grpc/versions) | `v0.6.3` | `protoc-gen-zio` | `jvm` | all 6 | [scalapb/zio-grpc](https://github.com/scalapb/zio-grpc) |
+| [`community/stephenh-ts-proto`](plugins/community/stephenh-ts-proto/versions) | `v2.12.4` | `protoc-gen-ts_proto` | `node` (runtime) | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [stephenh/ts-proto](https://github.com/stephenh/ts-proto) |
+| [`community/sudorandom-connect-openapi`](plugins/community/sudorandom-connect-openapi/versions) | `v0.28.0` | `protoc-gen-connect-openapi` | `go` | all 6 | [sudorandom/protoc-gen-connect-openapi](https://github.com/sudorandom/protoc-gen-connect-openapi) |
+| [`community/timostamm-protobuf-ts`](plugins/community/timostamm-protobuf-ts/versions) | `v2.11.1` | `protoc-gen-ts` | `node` | all 6 | [timostamm/protobuf-ts](https://github.com/timostamm/protobuf-ts) |
+
+---
+
+## Maintainer Reference
+
+### Repository Layout
+
+- **[`catalog.yaml`](catalog.yaml)** — Declarative index of all 73 plugins (`source`, `kind`, `entrypoint`, `platforms` or `assets`, and kind-specific recipe parameters), the target `registry`, the digest-pinned Linux `base` image, exact pinned `toolchains` (`rust`, `swift`, `dart`, `jvm`, `node`, `python`, `uv`), and pinned `sdks` (`swift` static Linux SDK SHA-256).
+- **`plugins/<owner>/<plugin>/versions`** — Published version tags in ascending order, one per line (`v1.36.12`, or two-component `v36.2` where upstream releases use two-component numbering), decoupled from `catalog.yaml` so automated version bumps touch one line per file.
+- **`plugins/<owner>/<plugin>/files/`** — Optional overlay files copied into an upstream source archive prior to building (for example [`plugins/protocolbuffers/csharp/files/`](plugins/protocolbuffers/csharp/files) provides the Bazel `cc_binary` target upstream `protobuf` omits).
+- **[`cmd/catalog`](cmd/catalog/main.go)** — Pipeline CLI (`check`, `plan`, `tree`, `publish`, `bump`, `toolchain`, `target`, `sdk`, `jdk`).
+
+### Recipe Kinds
+
+| Kind | Build Artifact & Process | Platforms | Version Discovery |
+| :--- | :--- | :--- | :--- |
+| **`go`** | Cross-compiles a Go `main` package with `CGO_ENABLED=0` on a single host for all platforms. | All 6 | Go module proxy (or GitHub releases when `repository` + `tag` + `dir` are set, reading `go.mod` at the tag commit and resolving via proxy pseudo-version). |
+| **`node`** | Compiles an npm package's binary via `bun` into a standalone executable per platform on one host. When `runtime: true` (with `script`), bundles the checksum-verified official `node` binary per platform plus `app/node_modules/...`, running `/node app/node_modules/<package>/<script>`. | All 6 (or platforms covered by native addons for `runtime: true`) | npm registry |
+| **`release`** | Extracts prebuilt upstream executables from GitHub release archives, Maven Central, or project binary hosts (`assets`, `member`, per-platform `members`), verifying upstream `checksum` digests where published and checking executable OS/arch headers. | Platforms upstream ships | GitHub releases, Maven Central metadata (`maven`), or npm (`npm`) |
+| **`bazel`** | Builds a C++ `target` with Bazel from an upstream source `archive` natively on each target OS/arch runner. | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | GitHub releases |
+| **`swift`** | Builds a SwiftPM `product` natively on each platform runner using the pinned Swift toolchain + `swift.org`'s checksum-verified static Linux SDK (stripping symbols and asserting static linkage on Linux), honoring committed `Package.resolved` lockfiles. | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | GitHub releases |
+| **`dart`** | Compiles a Dart `main` script via `dart compile exe` natively on each platform runner with the pinned Dart SDK. | All 6 | GitHub releases |
+| **`jvm`** | Downloads a checksum-verified (`sha256` or `sha1`) Maven Central artifact (`maven`, optional `classifier`/`extension`) and bundles a per-platform `jlink` runtime built on one host from pinned Adoptium Temurin JDK `modules`, executing `/jre/bin/java -Djdk.lang.Process.launchMechanism=FORK -jar <entrypoint>.jar` across all platforms. | All 6 | Maven Central metadata |
+| **`python`** | Bundles a per-platform `python-build-standalone` CPython interpreter (`python/bin/python3`, zero symlinks) and installs the `pypi` package + platform wheels on one host via checksum-pinned `uv` bounded by `--exclude-newer <release-publish-time + 1h>`, executing `/python/bin/python3 -I app/<entrypoint>.py`. | All 6 (where wheels exist) | PyPI |
+| **`rust`** | Installs a `crate` binary (optional `bin` where the executable differs from `entrypoint`) via `cargo` natively on each platform runner using the pinned Rust toolchain (`musl` static target on Linux, verified static before staging) and requiring a published `Cargo.lock`. | All 6 | crates.io |
+
+### Build, Probe & Linking Invariants
+
+- **CodeGeneratorRequest protocol probe**: Every built platform tree matching the runner host is probed with a synthetic `proto3` `CodeGeneratorRequest` (message pair + service) before staging. Any non-zero exit, malformed `CodeGeneratorResponse`, plugin error string, or empty file list fails the build — unless the plugin is marked `silent: true` (for generators like `bufbuild/validate-java` that emit files only when specific custom options are imported) or supplies a probe-only `parameter` (such as `extern_path=.=crate::proto` on `connectrpc/rust`).
+- **macOS library hygiene**: Native-built (`bazel`, `rust`, `swift`, `dart`) and bundled-runtime (`jvm`, `python`, and `node (runtime)`'s `node` launcher) `darwin/*` binaries are inspected before staging to guarantee Mach-O linkage references only Apple system libraries (`/usr/lib/...`, `/System/Library/...`) or `@rpath` / `@executable_path` / `@loader_path` libraries bundled strictly inside the plugin tree itself — rejecting accidental runner/Homebrew dylib leaks.
+- **Lifecycle controls (`frozen` & `line`)**: Plugins marked `frozen: true` are excluded from `catalog bump` (completed legacy names); plugins setting `line: v1` (`grpc/swift`) track only that major release line.
+
+### CI, Bump & Publish Pipelines
+
+- **[`publish.yaml`](.github/workflows/publish.yaml)** *(push to `main` or `workflow_dispatch`)*: `catalog plan` computes `(plugin, version)` pairs lacking a keyless-signed OCI manifest list in GHCR. Cross-building kinds (`go`, `node`, `release`, `jvm`, `python`) build all platforms and publish in one job; native kinds (`bazel`, `swift`, `dart`, `rust`) build per-platform tree artifacts across matrix runners and assemble/publish once all platform trees succeed. `catalog publish` writes the multi-platform index via `ocifs.Publish` (refusing tag-digest overwrites) and signs recursively with keyless `cosign sign`. Already-signed tags are immutable and never rebuilt.
+- **[`bump.yaml`](.github/workflows/bump.yaml)** *(weekly schedule or `workflow_dispatch`)*: Appends newly released upstream versions above each non-`frozen` plugin's current maximum and opens a pull request; merging triggers `publish`. Historical versions below the highest tag are added manually.
+- **[`ci.yaml`](.github/workflows/ci.yaml)** *(pull requests & `main`)*: Runs `gofmt`, `go mod tidy -diff`, `go vet`, `catalog check`, and `PBPLUGINS_LIVE=1 go test ./...` across `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, and `windows-2025`.
+- **Transient HTTP resilience**: Upstream metadata, archive, and checksum fetches retry `429` and `5xx` responses up to 5 times (honoring `Retry-After` up to 60s, otherwise exponential backoff from 1s); all other status codes and transport errors fail immediately.
+
+### Running `cmd/catalog` Locally
+
+```sh
 go run ./cmd/catalog check
 go run ./cmd/catalog plan --all
-go run ./cmd/catalog tree protocolbuffers/go v1.36.12 --platform linux/amd64,darwin/arm64 --out trees
+go run ./cmd/catalog tree protocolbuffers/go v1.36.12 --platform linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64 --out trees
 go run ./cmd/catalog publish protocolbuffers/go v1.36.12 --trees trees
 ```
 
-`tree` for a `bazel` recipe builds the host's platform alone;
-`publish` needs a tree for every platform the plugin serves, `cosign`
-on the path, and the registry's credentials in the ambient credential
-store.
+`tree` for native kinds (`bazel`, `swift`, `dart`, `rust`) builds the host platform; `publish` requires trees for every platform the plugin serves, `cosign` on `PATH`, and ambient registry credentials (`~/.docker/config.json` or `$DOCKER_CONFIG/config.json`).
