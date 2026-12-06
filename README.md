@@ -29,6 +29,7 @@ Every plugin mirrors its upstream Buf Schema Registry (`buf.build/<owner>/<plugi
   - [Build, Probe & Linking Invariants](#build-probe--linking-invariants)
   - [CI, Bump & Publish Pipelines](#ci-bump--publish-pipelines)
   - [Running `cmd/catalog` Locally](#running-cmdcatalog-locally)
+- [License](#license)
 
 ---
 
@@ -251,3 +252,11 @@ go run ./cmd/catalog publish protocolbuffers/go v1.36.12 --trees trees
 ```
 
 `tree` for native kinds (`bazel`, `swift`, `dart`, `rust`) builds the host platform; `publish` requires trees for every platform the plugin serves, `cosign` on `PATH`, and ambient registry credentials (`~/.docker/config.json` or `$DOCKER_CONFIG/config.json`).
+
+---
+
+## License
+
+The catalog build tooling, recipes, workflow definitions, and metadata in this repository are licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
+
+Packaged upstream `protoc` plugins — along with any bundled language runtimes, Linux base image layers (`gcr.io/distroless/cc-debian13`), or shared libraries distributed inside their GHCR OCI artifacts — are third-party works and remain under their respective upstream licenses and copyright notices. Check each plugin and upstream component repository for its exact license terms before use.
