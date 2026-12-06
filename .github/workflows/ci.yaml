@@ -2,8 +2,18 @@ name: CI
 
 on:
   pull_request:
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!**/LICENSE"
+      - "plugins/**/files/**"
   push:
     branches: [main]
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!**/LICENSE"
+      - "plugins/**/files/**"
 
 permissions:
   contents: read
@@ -17,8 +27,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: |
