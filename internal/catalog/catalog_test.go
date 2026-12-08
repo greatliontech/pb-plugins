@@ -8,8 +8,8 @@ import (
 )
 
 // The repository's own catalog loads and validates: every plugin
-// serves at least one platform, its versions are ascending, and the
-// names are buf's.
+// serves at least one platform, its versions are ascending, and every
+// name follows the <owner>/<plugin> convention.
 func TestRepositoryCatalogLoads(t *testing.T) {
 	c, err := Load("../..")
 	if err != nil {

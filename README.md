@@ -2,7 +2,7 @@
 
 `pb-plugins` is the reproducible multi-platform OCI code-generation plugin catalog behind `ghcr.io/greatliontech/pb-plugins` — packaging **73 Protocol Buffers plugins** across `78` version tags for [`pb`](https://github.com/greatliontech/pb).
 
-Every plugin mirrors its upstream Buf Schema Registry (`buf.build/<owner>/<plugin>`) name 1-to-1, publishes a single multi-platform OCI image index per version, and is signed keyless with Sigstore OIDC in GitHub Actions. No Dockerfile and no container daemon take part: `ocifs.Publish` assembles deterministic OCI layers directly in Go.
+Each plugin is named `<owner>/<plugin>`, publishes a single multi-platform OCI image index per version, and is signed keyless with Sigstore OIDC in GitHub Actions. No Dockerfile and no container daemon take part: `ocifs.Publish` assembles deterministic OCI layers directly in Go.
 
 ---
 
@@ -68,7 +68,7 @@ pb dep tidy
 pb generate
 ```
 
-When migrating an existing Buf project with `pb migrate`, all 73 `buf.build/<owner>/<plugin>` remote plugin references translate automatically onto `ghcr.io/greatliontech/pb-plugins/<owner>/<plugin>:<tag>`.
+When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>/<plugin>` remote plugin references map directly onto `ghcr.io/greatliontech/pb-plugins/<owner>/<plugin>:<tag>`.
 
 ---
 
@@ -107,7 +107,7 @@ When migrating an existing Buf project with `pb migrate`, all 73 `buf.build/<own
 | [`connectrpc/dart`](plugins/connectrpc/dart/versions) | `v2.0.0` | `protoc-gen-connect-dart` | `dart` | all 6 | [connectrpc/connect-dart](https://github.com/connectrpc/connect-dart) |
 | [`connectrpc/es`](plugins/connectrpc/es/versions) | `v1.7.0` | `protoc-gen-connect-es` | `node` | all 6 | [connectrpc/connect-es](https://github.com/connectrpc/connect-es) |
 | [`connectrpc/go`](plugins/connectrpc/go/versions) | `v1.21.0` | `protoc-gen-connect-go` | `go` | all 6 | [connectrpc/connect-go](https://github.com/connectrpc/connect-go) |
-| [`connectrpc/gosimple`](plugins/connectrpc/gosimple/versions) | `v1.21.0` | `protoc-gen-connect-go` | `go` | all 6 | [connectrpc/connect-go](https://github.com/connectrpc/connect-go) — BSR alias plugin for `connectrpc/go` (`protoc-gen-connect-go`) |
+| [`connectrpc/gosimple`](plugins/connectrpc/gosimple/versions) | `v1.21.0` | `protoc-gen-connect-go` | `go` | all 6 | [connectrpc/connect-go](https://github.com/connectrpc/connect-go) — Alias for `connectrpc/go` (`protoc-gen-connect-go`); pass `opt: simple` for simple handlers |
 | [`connectrpc/kotlin`](plugins/connectrpc/kotlin/versions) | `v0.9.0` | `protoc-gen-connect-kotlin` | `jvm` | all 6 | [connectrpc/connect-kotlin](https://github.com/connectrpc/connect-kotlin) |
 | [`connectrpc/py`](plugins/connectrpc/py/versions) | `v0.12.1` | `protoc-gen-connectrpc` | `python` | all 6 | [connectrpc/connect-py](https://github.com/connectrpc/connect-py) |
 | [`connectrpc/python`](plugins/connectrpc/python/versions) | `v0.10.1` | `protoc-gen-connectrpc` | `go` | all 6 | [connectrpc/connect-python](https://github.com/connectrpc/connect-python) — Frozen; superseded by `connectrpc/py` |

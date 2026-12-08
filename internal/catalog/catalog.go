@@ -214,7 +214,7 @@ type Catalog struct {
 	// Linux SDK bundle), held equal to the checksum swift.org
 	// publishes before it is installed.
 	SDKs map[string]string `yaml:"sdks"`
-	// Plugins by name, buf's `owner/plugin`.
+	// Plugins by <owner>/<plugin> name.
 	Plugins map[string]*Plugin `yaml:"plugins"`
 	// Dir is the catalog's directory, where plugins/ lies.
 	Dir string `yaml:"-"`
@@ -312,9 +312,8 @@ var owned = map[Kind]map[string]bool{
 	KindPython:  fields("platforms", "pypi"),
 }
 
-// JvmModules are the JDK modules a jvm recipe's runtime is linked
-// from where it names none: what the generators on Maven need, as
-// buf links them.
+// JvmModules are the default JDK modules linked into a jvm recipe's
+// bundled runtime when the plugin does not declare custom modules.
 var JvmModules = []string{"java.base", "java.compiler", "java.instrument", "java.logging", "java.management", "jdk.unsupported"}
 
 // pypiRE is a PyPI package name as PEP 508 spells it.
@@ -707,11 +706,10 @@ func (c *Catalog) Validate() error {
 	return errors.Join(errs...)
 }
 
-// IsVersion reports whether v is a version as the catalog spells
-// tags, buf's spelling of upstream's release: `v` and two or three
-// numeric components, no prerelease or build suffix — `v1.36.12`,
-// and `v36.2` for a project whose releases carry two components, as
-// protobuf's do.
+// IsVersion reports whether v is a catalog version tag: `v` followed by
+// two or three numeric components, with no prerelease or build suffix —
+// e.g. `v1.36.12`, or `v36.2` for upstream projects with two-component
+// releases such as protobuf.
 func IsVersion(v string) bool { return versionRE.MatchString(v) }
 
 func known(platform string) bool {

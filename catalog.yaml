@@ -1,5 +1,5 @@
-# The plugin catalog: buf's plugin names, each published under
-# ghcr.io/greatliontech/pb-plugins/<name>:<version> from a recipe of
+# The plugin catalog: each plugin is named <owner>/<plugin> and published
+# under ghcr.io/greatliontech/pb-plugins/<name>:<version> from a recipe of
 # its own. The versions published are plugins/<name>/versions, one
 # tag per line ascending; a recipe's own files under plugins/<name>/files.
 #
@@ -59,9 +59,9 @@ plugins:
     entrypoint: protoc-gen-connect-go
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
 
-  # buf's gosimple is connect-go's generator under another name: the
-  # BSR's generated SDKs pass it `simple`, a generation file passes what
-  # it wants.
+  # Alias of connectrpc/go (`protoc-gen-connect-go`), retained for callers
+  # referencing the `connectrpc/gosimple` name; pass `opt: simple` in
+  # `pb.yaml` when simple Connect handlers are desired.
   connectrpc/gosimple:
     source: https://github.com/connectrpc/connect-go
     kind: go
@@ -94,8 +94,8 @@ plugins:
     entrypoint: protoc-gen-validate-cpp
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
   # The Java generator is the same Go generator with its language
-  # fixed to java, as buf builds it; deprecated upstream for
-  # protovalidate, its versions the module's as its siblings' are.
+  # fixed to java; deprecated upstream in favor of protovalidate, its
+  # versions track the module's releases alongside its siblings.
   # Silent: it generates only for a file that imports PGV's
   # validate.proto, which carries the options, and the probe's file
   # imports nothing; its siblings generate for every file.
@@ -132,9 +132,8 @@ plugins:
     package: cmd/protoc-gen-pubsub
     entrypoint: protoc-gen-pubsub
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
-  # Upstream as released: buf's image patches the gateway with a
-  # `separate_package` option for its generated SDKs' package layout,
-  # which this one refuses as unknown.
+  # Upstream as released without downstream patches (accepts only
+  # upstream protoc-gen-grpc-gateway options).
   # Silent: the gateway generates for rpcs carrying HTTP annotations,
   # which the probe's file lacks.
   grpc-ecosystem/gateway:
@@ -205,10 +204,10 @@ plugins:
     package: cmd/protoc-gen-openapi
     entrypoint: protoc-gen-openapi
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
-  # Built with upstream's `remote_plugin` tag, as buf builds it: the
-  # tag turns off the options reading a file beside the plugin (`base`,
-  # `override`) with a message saying so, and an oci plugin pb runs
-  # sees the image's filesystem alone (pb's generation.md).
+  # Built with upstream's `remote_plugin` build tag, which disables
+  # host-filesystem options (`base`, `override`) with a clear error since
+  # OCI plugins only see the image's own rootfs (see pb's
+  # docs/specs/generation.md).
   community/sudorandom-connect-openapi:
     source: https://github.com/sudorandom/protoc-gen-connect-openapi
     kind: go
@@ -373,10 +372,10 @@ plugins:
       darwin/arm64: https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/{version}/protoc-gen-grpc-java-{version}-osx-aarch_64.exe
       windows/amd64: https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/{version}/protoc-gen-grpc-java-{version}-windows-x86_64.exe
   # ScalaPB's protoc-gen-scala from the jar Maven publishes for every
-  # version (the runnable one under the unix classifier), as buf
-  # serves it: v0.11.17's published trees, built from the
-  # release's native executables for linux and darwin on x86_64,
-  # stand as published; the versions from v0.11.18 on build here.
+  # version (the runnable archive under the unix classifier): v0.11.17's
+  # published trees, built from the release's native executables for
+  # linux and darwin on x86_64, stand as published; versions from
+  # v0.11.18 on build here.
   community/scalapb-scala:
     source: https://github.com/scalapb/ScalaPB
     kind: jvm
