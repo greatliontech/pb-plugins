@@ -1,8 +1,5 @@
 # `pb-plugins`
 
-> [!IMPORTANT]
-> **Work in progress (`wip`)**: Nothing here is formally released yet; tags and recipes may change without notice.
-
 `pb-plugins` is the reproducible multi-platform OCI code-generation plugin catalog behind `ghcr.io/greatliontech/pb-plugins` — packaging **73 Protocol Buffers plugins** across `78` version tags for [`pb`](https://github.com/greatliontech/pb).
 
 Every plugin mirrors its upstream Buf Schema Registry (`buf.build/<owner>/<plugin>`) name 1-to-1, publishes a single multi-platform OCI image index per version, and is signed keyless with Sigstore OIDC in GitHub Actions. No Dockerfile and no container daemon take part: `ocifs.Publish` assembles deterministic OCI layers directly in Go.
