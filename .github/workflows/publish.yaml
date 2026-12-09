@@ -6,7 +6,8 @@
 # signed keyless. On normal runs a tag once published is never rebuilt:
 # the plan leaves it out, and `ocifs.Publish` refuses to overwrite it.
 # Explicit repair dispatches on `main` with `republish: true` plan all
-# versions and pass `--force` to overwrite and re-sign existing tags.
+# versions (or the comma-separated `plugins` subset) and pass `--force`
+# to overwrite and re-sign existing tags.
 name: publish
 
 on:
@@ -20,10 +21,15 @@ on:
   workflow_dispatch:
     inputs:
       republish:
-        description: Rebuild and overwrite all published tags (explicit repair mode)
+        description: Rebuild and overwrite planned published tags (explicit repair mode)
         type: boolean
         required: false
         default: false
+      plugins:
+        description: Optional comma-separated plugin names to plan (empty for all)
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -64,10 +70,14 @@ jobs:
       - id: plan
         env:
           REPUBLISH: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.republish }}
+          PLUGINS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.plugins || '' }}
         run: |
           plan_args=()
           if [ "$REPUBLISH" = "true" ]; then
             plan_args+=(--all)
+          fi
+          if [ -n "$PLUGINS" ]; then
+            plan_args+=(--plugins "$PLUGINS")
           fi
           go run ./cmd/catalog plan "${plan_args[@]}" --json > plan.json
           jq -r '

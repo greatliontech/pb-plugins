@@ -77,11 +77,29 @@ type Exists func(ctx context.Context, reference string) (bool, error)
 // Compute plans every plugin version the registry lacks a signed
 // list for, or every version where all is set: a native kind one tree job per platform
 // on its runner and one build, another kind one cross job for all
-// platforms on CrossRunner. A registry that cannot answer fails the
-// plan, so nothing is silently skipped.
-func Compute(ctx context.Context, c *catalog.Catalog, exists Exists, all bool) (*Plan, error) {
+// platforms on CrossRunner. When only is non-empty, only the named
+// catalog plugins are considered (each name must exist in the catalog).
+// A registry that cannot answer fails the plan, so nothing is silently skipped.
+func Compute(ctx context.Context, c *catalog.Catalog, exists Exists, all bool, only ...string) (*Plan, error) {
+	var selected map[string]bool
+	if len(only) > 0 {
+		selected = make(map[string]bool, len(only))
+		for _, raw := range only {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				return nil, fmt.Errorf("plan filter contains an empty plugin name")
+			}
+			if _, ok := c.Plugins[name]; !ok {
+				return nil, fmt.Errorf("unknown plugin %q", name)
+			}
+			selected[name] = true
+		}
+	}
 	plan := &Plan{}
 	for _, name := range c.Names() {
+		if len(selected) > 0 && !selected[name] {
+			continue
+		}
 		p := c.Plugins[name]
 		for _, v := range p.Versions {
 			ref := c.Reference(name, v)

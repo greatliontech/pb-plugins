@@ -433,6 +433,8 @@ plugins:
     target: //javascript/net/grpc/web/generator:protoc-gen-grpc-web
     output: bazel-bin/javascript/net/grpc/web/generator/protoc-gen-grpc-web{exe}
     entrypoint: protoc-gen-grpc-web
+    # The generator refuses requests without a mode option.
+    parameter: import_style=commonjs,mode=grpcwebtext
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64]
     # The source's rc passes a GCC warning flag MSVC refuses to every
     # compile ("common build settings for unix-like systems").

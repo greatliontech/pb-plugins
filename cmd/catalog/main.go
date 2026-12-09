@@ -1,7 +1,7 @@
 // Command catalog drives the plugin catalog's pipeline:
 //
-//	catalog check                       validate the catalog
-//	catalog plan [--all] [--json]       what the registry lacks
+//	catalog check                                        validate the catalog
+//	catalog plan [--all] [--plugins <p>[,...]] [--json]  what the registry lacks
 //	catalog tree <plugin> <version> --platform <os/arch>[,...] --out <dir>
 //	catalog publish <plugin> <version> --trees <dir> [--force]
 //	catalog bump                        append upstream's new versions
@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -40,6 +41,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	return runTo(ctx, args, os.Stdout)
+}
+
+func runTo(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return fmt.Errorf("a command is required: check, plan, tree, publish, bump")
 	}
@@ -47,6 +52,7 @@ func run(ctx context.Context, args []string) error {
 	dir := fs.String("catalog", ".", "the catalog's directory")
 	var (
 		all       = fs.Bool("all", false, "plan: every version, published or not")
+		plugins   = fs.String("plugins", "", "plan: comma-separated plugin names to plan (all when empty)")
 		asJSON    = fs.Bool("json", false, "plan: the matrix as JSON")
 		platforms = fs.String("platform", "", "tree: the platforms, comma-separated")
 		out       = fs.String("out", "trees", "tree: the directory the trees are written under")
@@ -64,17 +70,24 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch args[0] {
 	case "check":
-		fmt.Printf("%d plugins, %d versions\n", len(c.Plugins), countVersions(c))
+		fmt.Fprintf(stdout, "%d plugins, %d versions\n", len(c.Plugins), countVersions(c))
 		return nil
 	case "plan":
-		plan, err := pipeline.Compute(ctx, c, registry.New().Signed, *all)
+		if len(rest) != 0 {
+			return fmt.Errorf("plan takes no positional arguments (use --plugins <p>[,...]): %v", rest)
+		}
+		var only []string
+		if *plugins != "" {
+			only = strings.Split(*plugins, ",")
+		}
+		plan, err := pipeline.Compute(ctx, c, registry.New().Signed, *all, only...)
 		if err != nil {
 			return err
 		}
 		if *asJSON {
-			return json.NewEncoder(os.Stdout).Encode(plan)
+			return json.NewEncoder(stdout).Encode(plan)
 		}
-		fmt.Print(plan)
+		fmt.Fprint(stdout, plan)
 		return nil
 	case "tree":
 		if len(rest) != 2 || *platforms == "" {
@@ -85,7 +98,7 @@ func run(ctx context.Context, args []string) error {
 		if len(rest) != 2 {
 			return fmt.Errorf("publish <plugin> <version> [--trees <dir>] [--force]")
 		}
-		p := &pipeline.Publisher{Catalog: c, Registry: registry.New(), Cosign: *cosign, Trees: *trees, Force: *force, Out: os.Stdout}
+		p := &pipeline.Publisher{Catalog: c, Registry: registry.New(), Cosign: *cosign, Trees: *trees, Force: *force, Out: stdout}
 		return p.Publish(ctx, rest[0], rest[1])
 	case "toolchain":
 		if len(rest) != 1 {
@@ -95,7 +108,7 @@ func run(ctx context.Context, args []string) error {
 		if !ok {
 			return fmt.Errorf("no toolchain pinned for %q", rest[0])
 		}
-		fmt.Println(v)
+		fmt.Fprintln(stdout, v)
 		return nil
 	case "target":
 		if len(rest) != 1 {
@@ -105,7 +118,7 @@ func run(ctx context.Context, args []string) error {
 		if !kind.Known() {
 			return fmt.Errorf("no kind %q", rest[0])
 		}
-		fmt.Println(recipe.Target(kind, recipe.Host()))
+		fmt.Fprintln(stdout, recipe.Target(kind, recipe.Host()))
 		return nil
 	case "sdk":
 		if len(rest) != 1 {
@@ -123,7 +136,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println(url, pin)
+		fmt.Fprintln(stdout, url, pin)
 		return nil
 	case "jdk":
 		if len(rest) != 1 {
@@ -140,7 +153,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println(link, sum)
+		fmt.Fprintln(stdout, link, sum)
 		return nil
 	case "bump":
 		added, err := pipeline.Bump(ctx, c, pipeline.Upstream)
@@ -149,7 +162,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		for _, name := range c.Names() {
 			if vs := added[name]; len(vs) > 0 {
-				fmt.Printf("%s: %s\n", name, strings.Join(vs, " "))
+				fmt.Fprintf(stdout, "%s: %s\n", name, strings.Join(vs, " "))
 			}
 		}
 		return nil

@@ -1859,6 +1859,103 @@ func TestBazelArgs(t *testing.T) {
 	if got := strings.Join(bazelArgs(p, "linux"), " "); got != "--host_jvm_args=-Djava.net.preferIPv4Stack=true build -c opt //t" {
 		t.Errorf("linux: %s", got)
 	}
+	if got := strings.Join(bazelShutdownArgs(p, "windows"), " "); got != "--noworkspace_rc --output_user_root=C:/b/out --host_jvm_args=-Djava.net.preferIPv4Stack=true shutdown" {
+		t.Errorf("windows shutdown: %s", got)
+	}
+	if got := strings.Join(bazelShutdownArgs(p, "linux"), " "); got != "--host_jvm_args=-Djava.net.preferIPv4Stack=true shutdown" {
+		t.Errorf("linux shutdown: %s", got)
+	}
+}
+
+func TestWindowsBazelLLVM(t *testing.T) {
+	fullTools := func(root string) map[string]bool {
+		return map[string]bool{
+			root + `\bin\clang-cl.exe`: true,
+			root + `\bin\lld-link.exe`: true,
+			root + `\bin\llvm-lib.exe`: true,
+		}
+	}
+	vs18 := `C:\Program Files\Microsoft Visual Studio\18\Enterprise`
+	vs18X64 := vs18 + `\VC\Tools\Llvm\x64`
+	vs18Arm64 := vs18 + `\VC\Tools\Llvm\ARM64`
+	vs18Root := vs18 + `\VC\Tools\Llvm`
+
+	// Existing BAZEL_LLVM (including quoted form) is never overridden.
+	vsCalled := false
+	got := windowsBazelLLVM("amd64", `"C:\custom\llvm"`, "", "", func(string) (string, error) {
+		vsCalled = true
+		return vs18, nil
+	}, func(string) bool { return true })
+	if got != "" || vsCalled {
+		t.Fatalf("existing BAZEL_LLVM: got %q vsCalled=%v, want empty and no vswhere call", got, vsCalled)
+	}
+
+	// Empty quoted BAZEL_LLVM (`""`) is treated as unset.
+	files := fullTools(vs18X64)
+	var gotComp string
+	got = windowsBazelLLVM("amd64", `""`, "", "", func(comp string) (string, error) {
+		gotComp = comp
+		return vs18 + "\\\r\n", nil
+	}, func(p string) bool { return files[p] })
+	if got != vs18X64 || gotComp != "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" {
+		t.Fatalf("vswhere amd64 with empty quoted BAZEL_LLVM: got=%q comp=%q", got, gotComp)
+	}
+
+	// Explicit quoted BAZEL_VC bypasses BAZEL_VS and vswhere, resolving ARM64 bundled LLVM.
+	vsCalled = false
+	files = fullTools(vs18Arm64)
+	got = windowsBazelLLVM("arm64", "", `"`+vs18+`\VC\"`, `C:\other\vs`, func(string) (string, error) {
+		vsCalled = true
+		return "", nil
+	}, func(p string) bool { return files[p] })
+	if got != vs18Arm64 || vsCalled {
+		t.Fatalf("BAZEL_VC arm64: got=%q vsCalled=%v", got, vsCalled)
+	}
+
+	// Explicit quoted BAZEL_VS (without BAZEL_VC) bypasses vswhere and resolves <BAZEL_VS>\VC\Tools\Llvm\x64.
+	vsCalled = false
+	files = fullTools(vs18X64)
+	got = windowsBazelLLVM("amd64", "", "", `"`+vs18+`"`, func(string) (string, error) {
+		vsCalled = true
+		return `C:\different\vs`, nil
+	}, func(p string) bool { return files[p] })
+	if got != vs18X64 || vsCalled {
+		t.Fatalf("BAZEL_VS amd64: got=%q vsCalled=%v", got, vsCalled)
+	}
+
+	// vswhere on arm64 queries the ARM64 VC tools component and falls back to VC\Tools\Llvm when arch subdir lacks tools.
+	files = fullTools(vs18Root)
+	got = windowsBazelLLVM("arm64", "", "", "", func(comp string) (string, error) {
+		gotComp = comp
+		return vs18, nil
+	}, func(p string) bool { return files[p] })
+	if got != vs18Root || gotComp != "Microsoft.VisualStudio.Component.VC.Tools.ARM64" {
+		t.Fatalf("fallback root arm64: got=%q comp=%q", got, gotComp)
+	}
+
+	// Missing any of the three required LLVM binaries refuses the candidate.
+	for _, missing := range []string{`clang-cl.exe`, `lld-link.exe`, `llvm-lib.exe`} {
+		partial := fullTools(vs18X64)
+		delete(partial, vs18X64+`\bin\`+missing)
+		got = windowsBazelLLVM("amd64", "", vs18+`\VC`, "", nil, func(p string) bool { return partial[p] })
+		if got != "" {
+			t.Fatalf("missing %s: got %q, want empty", missing, got)
+		}
+	}
+
+	// vswhere failure returns empty cleanly.
+	got = windowsBazelLLVM("amd64", "", "", "", func(string) (string, error) {
+		return "", fmt.Errorf("not installed")
+	}, func(string) bool { return true })
+	if got != "" {
+		t.Fatalf("vswhere error: got %q, want empty", got)
+	}
+
+	// Non-windows bazelEnv never sets BAZEL_LLVM.
+	env := bazelEnv(context.Background(), "linux", "amd64")
+	if !slices.Equal(env, []string{"BAZELISK_SKIP_WRAPPER=true"}) {
+		t.Fatalf("linux bazelEnv: %v", env)
+	}
 }
 
 // bundleEntry hands bun a script whose extension it bundles: a bin

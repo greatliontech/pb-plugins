@@ -138,6 +138,58 @@ func TestPlan(t *testing.T) {
 	}
 }
 
+func TestPlanOnly(t *testing.T) {
+	c := load(t)
+	published := map[string]bool{c.Reference("protocolbuffers/go", "v1.36.12"): true}
+	exists := func(_ context.Context, ref string) (bool, error) { return published[ref], nil }
+
+	// Explicit subset deduplicates, trims whitespace, and preserves catalog order across same-kind plugins.
+	plan, err := Compute(context.Background(), c, exists, true, " protocolbuffers/cpp ", "protocolbuffers/go", "grpc/web", "grpc/web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Any {
+		t.Fatal("expected non-empty plan")
+	}
+	if len(plan.Cross.Include) != 1 || plan.Cross.Include[0].Plugin != "protocolbuffers/go" {
+		t.Fatalf("cross = %+v, want only protocolbuffers/go", plan.Cross.Include)
+	}
+	if len(plan.Builds.Include) != 2 || plan.Builds.Include[0].Plugin != "grpc/web" || plan.Builds.Include[1].Plugin != "protocolbuffers/cpp" {
+		t.Fatalf("builds = %+v, want [grpc/web, protocolbuffers/cpp] in catalog order", plan.Builds.Include)
+	}
+	wantTrees := len(c.Plugins["grpc/web"].PlatformsOf()) + len(c.Plugins["protocolbuffers/cpp"].PlatformsOf())
+	if len(plan.Trees.Include) != wantTrees {
+		t.Fatalf("trees count = %d, want %d", len(plan.Trees.Include), wantTrees)
+	}
+
+	// Without all=true, already-published selected plugins are skipped and unselected plugins are never queried.
+	allowedRefs := map[string]bool{
+		c.Reference("protocolbuffers/go", "v1.36.12"): true,
+		c.Reference("grpc/web", "v2.1.1"):             true,
+	}
+	strictExists := func(_ context.Context, ref string) (bool, error) {
+		if !allowedRefs[ref] {
+			return false, fmt.Errorf("unexpected registry lookup for unselected ref %q", ref)
+		}
+		return published[ref], nil
+	}
+	partial, err := Compute(context.Background(), c, strictExists, false, "protocolbuffers/go", "grpc/web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(partial.Cross.Include) != 0 || len(partial.Builds.Include) != 1 || partial.Builds.Include[0].Plugin != "grpc/web" {
+		t.Fatalf("partial = %+v, want only grpc/web", partial)
+	}
+
+	// Unknown or empty filter entries fail closed.
+	if _, err := Compute(context.Background(), c, exists, true, "no/such-plugin"); err == nil || !strings.Contains(err.Error(), "unknown plugin") {
+		t.Fatalf("unknown plugin: got %v", err)
+	}
+	if _, err := Compute(context.Background(), c, exists, true, "grpc/web", " "); err == nil || !strings.Contains(err.Error(), "empty plugin name") {
+		t.Fatalf("empty plugin name: got %v", err)
+	}
+}
+
 // seedBaseIndex pushes a deterministic two-platform (linux/amd64,
 // linux/arm64) base image index to host/distroless/cc-debian13:base
 // and returns `<host>/distroless/cc-debian13@<digest>`.
@@ -542,7 +594,9 @@ func TestPublish(t *testing.T) {
 type absentRegistry struct{}
 
 func (absentRegistry) TagExists(context.Context, string) (bool, error) { return false, nil }
-func (absentRegistry) Digest(context.Context, string) (string, error)  { return "", errors.New("absent") }
+func (absentRegistry) Digest(context.Context, string) (string, error) {
+	return "", errors.New("absent")
+}
 
 // The bump appends the stable versions above each plugin's highest,
 // ascending and deduplicated, never a prerelease, never a version
