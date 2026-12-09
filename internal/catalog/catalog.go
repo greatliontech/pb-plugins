@@ -780,7 +780,20 @@ func (p *Plugin) Argv() []string {
 		// runtime's spawn helper: the build marks one set of files
 		// executable in every tree, and the helper is no file of a
 		// windows tree, where the property is read and means nothing.
-		return []string{"/jre/bin/java", "-Djdk.lang.Process.launchMechanism=FORK", "-jar", p.Entrypoint + ".jar"}
+		// Explicit heap, compressed-class-space, code-cache, and
+		// processor-count caps keep HotSpot's virtual-address-space
+		// and thread/arena reservations well inside a 2 GiB RLIMIT_AS
+		// bound even on high-core-count non-delegated Linux hosts.
+		return []string{
+			"/jre/bin/java",
+			"-Xmx512m",
+			"-XX:CompressedClassSpaceSize=64m",
+			"-XX:ReservedCodeCacheSize=64m",
+			"-XX:ActiveProcessorCount=2",
+			"-Djdk.lang.Process.launchMechanism=FORK",
+			"-jar",
+			p.Entrypoint + ".jar",
+		}
 	}
 	return []string{"/" + p.Entrypoint}
 }

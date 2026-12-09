@@ -3,8 +3,10 @@
 # publishes in one job; a native kind builds one tree job per
 # platform on that platform's runner and a publish job packages them
 # once all are built. Publishing is `ocifs.Publish` into one list,
-# signed keyless. A tag once published is never rebuilt: the plan
-# leaves it out, and `ocifs.Publish` refuses to overwrite it.
+# signed keyless. On normal runs a tag once published is never rebuilt:
+# the plan leaves it out, and `ocifs.Publish` refuses to overwrite it.
+# Explicit repair dispatches on `main` with `republish: true` plan all
+# versions and pass `--force` to overwrite and re-sign existing tags.
 name: publish
 
 on:
@@ -16,6 +18,12 @@ on:
       - "!**/LICENSE"
       - "plugins/**/files/**"
   workflow_dispatch:
+    inputs:
+      republish:
+        description: Rebuild and overwrite all published tags (explicit repair mode)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -38,6 +46,11 @@ jobs:
       builds: ${{ steps.plan.outputs.builds }}
       any: ${{ steps.plan.outputs.any }}
     steps:
+      - name: Enforce main ref
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "publish workflow may only run on refs/heads/main (got ${GITHUB_REF})" >&2
+          exit 1
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
@@ -49,9 +62,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - id: plan
+        env:
+          REPUBLISH: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.republish }}
         run: |
-          go run ./cmd/catalog plan
-          go run ./cmd/catalog plan --json > plan.json
+          plan_args=()
+          if [ "$REPUBLISH" = "true" ]; then
+            plan_args+=(--all)
+          fi
+          go run ./cmd/catalog plan "${plan_args[@]}" --json > plan.json
+          jq -r '
+            (.cross.include[]? | "cross \(.build) on \(.runner): \(.platforms)"),
+            (.trees.include[]? | "tree \(.tree) on \(.runner): \(.platforms)"),
+            (.builds.include[]? | "build \(.build)"),
+            (if .any then empty else "nothing to build: every version is published" end)
+          ' plan.json
           echo "cross=$(jq -c .cross plan.json)" >> "$GITHUB_OUTPUT"
           echo "trees=$(jq -c .trees plan.json)" >> "$GITHUB_OUTPUT"
           echo "builds=$(jq -c .builds plan.json)" >> "$GITHUB_OUTPUT"
@@ -92,6 +116,7 @@ jobs:
           plugin: ${{ matrix.plugin }}
           version: ${{ matrix.version }}
           token: ${{ secrets.GITHUB_TOKEN }}
+          force: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.republish }}
 
   tree:
     needs: plan
@@ -150,3 +175,4 @@ jobs:
           plugin: ${{ matrix.plugin }}
           version: ${{ matrix.version }}
           token: ${{ secrets.GITHUB_TOKEN }}
+          force: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.republish }}

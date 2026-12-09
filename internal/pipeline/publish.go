@@ -37,6 +37,10 @@ type Publisher struct {
 	Trees string
 	// Out receives the report.
 	Out io.Writer
+	// Force overwrites an existing tag with a newly built index and
+	// signs the new digest when explicitly requested (e.g., to repair
+	// defective images); normal publishes leave existing tags untouched.
+	Force bool
 	// Transport and Keychain override ocifs.Publish's default HTTP
 	// transport and ambient credential keychain (used by tests).
 	Transport http.RoundTripper
@@ -49,25 +53,27 @@ type Publisher struct {
 // a kind needing the base is layered over the catalog's digest-pinned
 // base index), then signs the index and its platform images keyless
 // with cosign where the index digest carries no signature tag yet. A
-// tag already published is not built again — a tag means one index
-// forever, and a rebuilt tree need not reproduce its digest — but is
-// signed where a run died before signing it; a publish signed once is
-// not signed again.
+// tag already published is not built again unless Force is set — a tag
+// normally means one index forever, and a rebuilt tree need not
+// reproduce its digest — but is signed where a run died before signing
+// it; a publish signed once is not signed again.
 func (p *Publisher) Publish(ctx context.Context, pluginName, version string) error {
 	pl, ok := p.Catalog.Plugins[pluginName]
 	if !ok {
 		return fmt.Errorf("%s: not in the catalog", pluginName)
 	}
 	ref := p.Catalog.Reference(pluginName, version)
-	if published, err := p.Registry.TagExists(ctx, ref); err != nil {
-		return err
-	} else if published {
-		digest, err := p.Registry.Digest(ctx, ref)
-		if err != nil {
+	if !p.Force {
+		if published, err := p.Registry.TagExists(ctx, ref); err != nil {
 			return err
+		} else if published {
+			digest, err := p.Registry.Digest(ctx, ref)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(p.Out, "%s@%s published already\n", ref, digest)
+			return p.sign(ctx, ref, digest)
 		}
-		fmt.Fprintf(p.Out, "%s@%s published already\n", ref, digest)
-		return p.sign(ctx, ref, digest)
 	}
 
 	argv := pl.Argv()
@@ -86,6 +92,7 @@ func (p *Publisher) Publish(ctx context.Context, pluginName, version string) err
 
 	pub, err := ocifs.Publish(ctx, ocifs.PublishRequest{
 		Reference: ref,
+		Force:     p.Force,
 		BuildRequest: ocifs.BuildRequest{
 			Entrypoint: argv,
 			Platforms:  platforms,

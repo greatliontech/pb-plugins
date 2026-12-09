@@ -26,6 +26,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/greatliontech/ocifs"
 
 	"github.com/greatliontech/pb-plugins/internal/catalog"
 	"github.com/greatliontech/pb-plugins/internal/endpoints"
@@ -160,6 +161,9 @@ func seedBaseIndex(t *testing.T, host string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
+		img = mutate.Annotations(img, map[string]string{
+			"org.opencontainers.image.source": "https://example.invalid/base",
+		}).(v1.Image)
 		pl := v1.Platform{OS: "linux", Architecture: arch}
 		idx = mutate.AppendManifests(idx, mutate.IndexAddendum{
 			Add:        img,
@@ -407,13 +411,20 @@ func TestPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	jvmCfg, _ := jvmLinuxImg.ConfigFile()
-	wantJvmArgv := []string{"/jre/bin/java", "-Djdk.lang.Process.launchMechanism=FORK", "-jar", "protoc-gen-grpc-kotlin.jar"}
+	wantJvmArgv := []string{"/jre/bin/java", "-Xmx512m", "-XX:CompressedClassSpaceSize=64m", "-XX:ReservedCodeCacheSize=64m", "-XX:ActiveProcessorCount=2", "-Djdk.lang.Process.launchMechanism=FORK", "-jar", "protoc-gen-grpc-kotlin.jar"}
 	if !reflect.DeepEqual(jvmCfg.Config.Entrypoint, wantJvmArgv) {
 		t.Errorf("jvm entrypoint = %v, want %v", jvmCfg.Config.Entrypoint, wantJvmArgv)
 	}
 	jvmLayers, _ := jvmLinuxImg.Layers()
 	if len(jvmLayers) != 2 {
 		t.Fatalf("jvm linux layers = %d, want 2", len(jvmLayers))
+	}
+	if jvmCfg.RootFS.Type != "layers" || len(jvmCfg.RootFS.DiffIDs) != len(jvmLayers) {
+		t.Fatalf("jvm linux RootFS invalid: type=%q diff_ids=%d layers=%d", jvmCfg.RootFS.Type, len(jvmCfg.RootFS.DiffIDs), len(jvmLayers))
+	}
+	jvmManImg, _ := jvmLinuxImg.Manifest()
+	if len(jvmManImg.Annotations) != 0 {
+		t.Fatalf("jvm linux leaked base manifest annotations: %v", jvmManImg.Annotations)
 	}
 	rc, err := jvmLayers[1].Uncompressed()
 	if err != nil {
@@ -467,8 +478,71 @@ func TestPublish(t *testing.T) {
 		if len(layers) != 1 {
 			t.Errorf("go kind %s/%s has %d layers, want 1 (no base)", desc.Platform.OS, desc.Platform.Architecture, len(layers))
 		}
+		goCfg, _ := img.ConfigFile()
+		if goCfg.RootFS.Type != "layers" || len(goCfg.RootFS.DiffIDs) != 1 {
+			t.Errorf("go kind %s/%s invalid RootFS: type=%q diff_ids=%d", desc.Platform.OS, desc.Platform.Architecture, goCfg.RootFS.Type, len(goCfg.RootFS.DiffIDs))
+		}
+	}
+
+	// Explicit Force overwrites an already-published tag with a newly
+	// built index and signs its updated digest.
+	oldGoDigest, err := regClient.Digest(context.Background(), c.Reference("protocolbuffers/go", "v1.36.12"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushSignatureTag(t, goTag.Context().Name()+"@"+oldGoDigest)
+	if err := os.WriteFile(filepath.Join(goTrees, "linux-amd64", "protoc-gen-go"), []byte("go-rebuilt-v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(cosignLog)
+	p.Force = true
+	if err := p.Publish(context.Background(), "protocolbuffers/go", "v1.36.12"); err != nil {
+		t.Fatalf("forced republish: %v", err)
+	}
+	newGoDigest, err := regClient.Digest(context.Background(), c.Reference("protocolbuffers/go", "v1.36.12"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newGoDigest == oldGoDigest {
+		t.Fatalf("forced republish left tag at old digest %s", oldGoDigest)
+	}
+	if got := string(logOf(cosignLog)); got != "sign --yes --recursive "+goTag.Context().Name()+"@"+newGoDigest+"\n" {
+		t.Errorf("forced republish cosign = %q, want sign of %s", got, newGoDigest)
+	}
+
+	// Re-running with Force=true when the built digest is already
+	// published and signed reports unchanged and does not re-sign.
+	pushSignatureTag(t, goTag.Context().Name()+"@"+newGoDigest)
+	os.Remove(cosignLog)
+	out.Reset()
+	if err := p.Publish(context.Background(), "protocolbuffers/go", "v1.36.12"); err != nil {
+		t.Fatalf("forced unchanged republish: %v", err)
+	}
+	if _, err := os.Stat(cosignLog); err == nil {
+		t.Error("cosign ran over an unchanged already-signed forced publish")
+	}
+	if !strings.Contains(out.String(), "unchanged") || !strings.Contains(out.String(), "signed already") {
+		t.Errorf("forced unchanged report = %q, want unchanged + signed already", out.String())
+	}
+
+	// Race protection: when Force=false and another publisher created
+	// the tag with a different digest after TagExists returned false,
+	// ocifs.Publish still refuses with ErrTagTaken.
+	if err := os.WriteFile(filepath.Join(goTrees, "linux-amd64", "protoc-gen-go"), []byte("go-race-v3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pRace := *p
+	pRace.Force = false
+	pRace.Registry = absentRegistry{}
+	if err := pRace.Publish(context.Background(), "protocolbuffers/go", "v1.36.12"); !errors.Is(err, ocifs.ErrTagTaken) {
+		t.Fatalf("Force=false tag race = %v, want ocifs.ErrTagTaken", err)
 	}
 }
+
+type absentRegistry struct{}
+
+func (absentRegistry) TagExists(context.Context, string) (bool, error) { return false, nil }
+func (absentRegistry) Digest(context.Context, string) (string, error)  { return "", errors.New("absent") }
 
 // The bump appends the stable versions above each plugin's highest,
 // ascending and deduplicated, never a prerelease, never a version

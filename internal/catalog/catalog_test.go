@@ -233,7 +233,7 @@ func TestArgvAndJar(t *testing.T) {
 		t.Errorf("a compiled node recipe's process: %q", got)
 	}
 	j := &Plugin{Kind: KindJvm, Entrypoint: "protoc-gen-scala", Maven: "com.thesamet.scalapb:protoc-gen-scala", Classifier: "unix", Extension: "sh"}
-	if got := strings.Join(j.Argv(), " "); got != "/jre/bin/java -Djdk.lang.Process.launchMechanism=FORK -jar protoc-gen-scala.jar" {
+	if got := strings.Join(j.Argv(), " "); got != "/jre/bin/java -Xmx512m -XX:CompressedClassSpaceSize=64m -XX:ReservedCodeCacheSize=64m -XX:ActiveProcessorCount=2 -Djdk.lang.Process.launchMechanism=FORK -jar protoc-gen-scala.jar" {
 		t.Errorf("a jvm recipe's process: %q", got)
 	}
 	// A python recipe's process: the interpreter isolated over the

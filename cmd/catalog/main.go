@@ -3,7 +3,7 @@
 //	catalog check                       validate the catalog
 //	catalog plan [--all] [--json]       what the registry lacks
 //	catalog tree <plugin> <version> --platform <os/arch>[,...] --out <dir>
-//	catalog publish <plugin> <version> --trees <dir>
+//	catalog publish <plugin> <version> --trees <dir> [--force]
 //	catalog bump                        append upstream's new versions
 //	catalog toolchain <kind>            the toolchain the catalog pins
 //	catalog target <kind>               the host's target a tree job adds
@@ -52,6 +52,7 @@ func run(ctx context.Context, args []string) error {
 		out       = fs.String("out", "trees", "tree: the directory the trees are written under")
 		trees     = fs.String("trees", "trees", "publish: the directory the trees lie under")
 		cosign    = fs.String("cosign", "cosign", "publish: the cosign executable")
+		force     = fs.Bool("force", false, "publish: overwrite an existing tag with a newly built index")
 	)
 	rest, err := parseInterspersed(fs, args[1:])
 	if err != nil {
@@ -82,9 +83,9 @@ func run(ctx context.Context, args []string) error {
 		return recipe.Build(ctx, c, rest[0], rest[1], strings.Split(*platforms, ","), *out)
 	case "publish":
 		if len(rest) != 2 {
-			return fmt.Errorf("publish <plugin> <version> [--trees <dir>]")
+			return fmt.Errorf("publish <plugin> <version> [--trees <dir>] [--force]")
 		}
-		p := &pipeline.Publisher{Catalog: c, Registry: registry.New(), Cosign: *cosign, Trees: *trees, Out: os.Stdout}
+		p := &pipeline.Publisher{Catalog: c, Registry: registry.New(), Cosign: *cosign, Trees: *trees, Force: *force, Out: os.Stdout}
 		return p.Publish(ctx, rest[0], rest[1])
 	case "toolchain":
 		if len(rest) != 1 {
