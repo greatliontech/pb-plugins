@@ -32,7 +32,7 @@ Each plugin is named `<owner>/<plugin>`, publishes a single multi-platform OCI i
 
 ## Using `pb-plugins` in `pb.yaml`
 
-Reference any plugin as `ghcr.io/greatliontech/pb-plugins/<owner>/<plugin>:<version>` under `generate.plugins` (and optionally enforce keyless OIDC provenance offline under `trust.plugins`):
+Reference any plugin as `ghcr.io/greatliontech/pb-plugins/<owner>/<plugin>:<version>` under `generate.plugins`:
 
 ```yaml title="pb.yaml"
 # yaml-language-server: $schema=https://greatliontech.github.io/pb/schemas/pb.schema.json
@@ -52,13 +52,6 @@ generate:
         - "**/*.proto"
       option: go_package
       cel: "\"github.com/acme/orders/gen/go/\" + dir(file)"
-trust:
-  posture: allow-unsigned
-  plugins:
-    - prefix: ghcr.io/greatliontech/pb-plugins/
-      posture: require-provenance
-      issuer: https://token.actions.githubusercontent.com
-      san: https://github.com/greatliontech/pb-plugins/.github/workflows/publish.yaml@refs/heads/main
 ```
 
 Pin manifest-list digests and Sigstore provenance in `pb.lock` and generate code:
@@ -67,6 +60,8 @@ Pin manifest-list digests and Sigstore provenance in `pb.lock` and generate code
 pb dep tidy
 pb generate
 ```
+
+`pb` automatically derives the canonical `pb-plugins` keyless OIDC identity (`issuer: https://token.actions.githubusercontent.com`, `san: https://github.com/greatliontech/pb-plugins/.github/workflows/publish.yaml@refs/heads/main`) for every `ghcr.io/greatliontech/pb-plugins/*` reference. Under the default `allow-unsigned` posture, `pb dep tidy` opportunistically verifies and locks Sigstore provenance into `pb.lock`, and once verified, `pb` refuses silent downgrades to unsigned across both re-fetches and tag updates. Set `trust.posture: require-provenance` in `pb.yaml` to require verified provenance from the very first fetch with no `trust.plugins` boilerplate needed.
 
 When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>/<plugin>` remote plugin references map directly onto `ghcr.io/greatliontech/pb-plugins/<owner>/<plugin>:<tag>`.
 
