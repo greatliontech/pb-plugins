@@ -1,6 +1,6 @@
 # `pb-plugins`
 
-`pb-plugins` is the reproducible multi-platform OCI code-generation plugin catalog behind `ghcr.io/greatliontech/pb-plugins` — packaging **73 Protocol Buffers plugins** across `78` version tags for [`pb`](https://github.com/greatliontech/pb).
+`pb-plugins` is the reproducible multi-platform OCI code-generation plugin catalog behind `ghcr.io/greatliontech/pb-plugins`, packaging **73 Protocol Buffers plugins** across `78` version tags for [`pb`](https://github.com/greatliontech/pb).
 
 Each plugin is named `<owner>/<plugin>`, publishes a single multi-platform OCI image index per version, and is signed keyless with Sigstore OIDC in GitHub Actions. No Dockerfile and no container daemon take part: `ocifs.Publish` assembles deterministic OCI layers directly in Go.
 
@@ -71,8 +71,8 @@ When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>
 
 `pb-plugins` targets `pb`'s six platforms: **`linux/amd64`**, **`linux/arm64`**, **`darwin/amd64`**, **`darwin/arm64`**, **`windows/amd64`**, and **`windows/arm64`**.
 
-- **Baseless / static-Linux plugins (`go`, `rust`, and `swift` kinds)**: Carry no base image (`/` holds the plugin executable alone, statically linked on Linux) and execute natively inside `pb`'s OS sandbox on every host tier — including Linux `Strong` (userns + seccomp), Linux `OS` (Landlock + seccomp, where unprivileged user namespaces are disabled), macOS Seatbelt, and Windows AppContainer + Job Object.
-- **Base-layered / bundled-runtime plugins (`node`, `release`, `bazel`, `dart`, `jvm`, and `python` kinds)**: Layer Linux trees atop digest-pinned distroless `cc` (`gcr.io/distroless/cc-debian13`) and bundle self-contained runtimes where required (`jre/` for `jvm`, `node` + `app/` for `node (runtime)`, `python/` + `app/` for `python`). They run natively on macOS, Windows, and Linux `Strong` userns+seccomp hosts; on Linux `OS`-tier hosts (where chroot/pivot_root into the base rootfs is unavailable without user namespaces), `pb`'s default `auto` runner runs them inside a hardened network-isolated `docker` or `podman` container (`--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges`) when a container engine is reachable.
+- **Baseless / static-Linux plugins (`go`, `rust`, and `swift` kinds)**: Carry no base image (`/` holds the plugin executable alone, statically linked on Linux) and execute natively inside `pb`'s OS sandbox on every host tier, including Linux `Strong` (userns + seccomp), Linux `OS` (Landlock + seccomp, where unprivileged user namespaces are disabled), macOS Seatbelt, and Windows AppContainer + Job Object.
+- **Base-layered / bundled-runtime plugins (`node`, `release`, `bazel`, `dart`, `jvm`, and `python` kinds)**: Layer Linux trees atop digest-pinned distroless `cc` (`gcr.io/distroless/cc-debian13`) and bundle self-contained runtimes where required (`jre/` for `jvm`, `node` + `app/` for `node (runtime)`, `python/` + `app/` for `python`). They run natively on macOS, Windows, and Linux `Strong` userns+seccomp hosts. On Linux `OS`-tier hosts (where chroot/pivot_root into the base rootfs is unavailable without user namespaces), `pb`'s default `auto` runner runs them inside a hardened network-isolated `docker` or `podman` container (`--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges`) when a container engine is reachable.
 
 ---
 
@@ -102,12 +102,12 @@ When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>
 | [`connectrpc/dart`](plugins/connectrpc/dart/versions) | `v2.0.0` | `protoc-gen-connect-dart` | `dart` | all 6 | [connectrpc/connect-dart](https://github.com/connectrpc/connect-dart) |
 | [`connectrpc/es`](plugins/connectrpc/es/versions) | `v1.7.0` | `protoc-gen-connect-es` | `node` | all 6 | [connectrpc/connect-es](https://github.com/connectrpc/connect-es) |
 | [`connectrpc/go`](plugins/connectrpc/go/versions) | `v1.21.0` | `protoc-gen-connect-go` | `go` | all 6 | [connectrpc/connect-go](https://github.com/connectrpc/connect-go) |
-| [`connectrpc/gosimple`](plugins/connectrpc/gosimple/versions) | `v1.21.0` | `protoc-gen-connect-go` | `go` | all 6 | [connectrpc/connect-go](https://github.com/connectrpc/connect-go) — Alias for `connectrpc/go` (`protoc-gen-connect-go`); pass `opt: simple` for simple handlers |
+| [`connectrpc/gosimple`](plugins/connectrpc/gosimple/versions) | `v1.21.0` | `protoc-gen-connect-go` | `go` | all 6 | [connectrpc/connect-go](https://github.com/connectrpc/connect-go). Alias for `connectrpc/go` (`protoc-gen-connect-go`). Pass `opt: simple` for simple handlers |
 | [`connectrpc/kotlin`](plugins/connectrpc/kotlin/versions) | `v0.9.0` | `protoc-gen-connect-kotlin` | `jvm` | all 6 | [connectrpc/connect-kotlin](https://github.com/connectrpc/connect-kotlin) |
 | [`connectrpc/py`](plugins/connectrpc/py/versions) | `v0.12.1` | `protoc-gen-connectrpc` | `python` | all 6 | [connectrpc/connect-py](https://github.com/connectrpc/connect-py) |
-| [`connectrpc/python`](plugins/connectrpc/python/versions) | `v0.10.1` | `protoc-gen-connectrpc` | `go` | all 6 | [connectrpc/connect-python](https://github.com/connectrpc/connect-python) — Frozen; superseded by `connectrpc/py` |
+| [`connectrpc/python`](plugins/connectrpc/python/versions) | `v0.10.1` | `protoc-gen-connectrpc` | `go` | all 6 | [connectrpc/connect-python](https://github.com/connectrpc/connect-python). Frozen, superseded by `connectrpc/py` |
 | [`connectrpc/query-es`](plugins/connectrpc/query-es/versions) | `v2.3.1` | `protoc-gen-connect-query` | `node` | all 6 | [connectrpc/connect-query-es](https://github.com/connectrpc/connect-query-es) |
-| [`connectrpc/rust`](plugins/connectrpc/rust/versions) | `v0.9.0` | `protoc-gen-connect-rust` | `rust` | all 6 | [connectrpc/connect-rust](https://github.com/connectrpc/connect-rust) — Requires `opt: extern_path=...` (e.g. `extern_path=.=crate::proto`) |
+| [`connectrpc/rust`](plugins/connectrpc/rust/versions) | `v0.9.0` | `protoc-gen-connect-rust` | `rust` | all 6 | [connectrpc/connect-rust](https://github.com/connectrpc/connect-rust). Requires `opt: extern_path=...` (e.g. `extern_path=.=crate::proto`) |
 | [`connectrpc/swift`](plugins/connectrpc/swift/versions) | `v1.2.3` | `protoc-gen-connect-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift) |
 | [`connectrpc/swift-mocks`](plugins/connectrpc/swift-mocks/versions) | `v1.2.3` | `protoc-gen-connect-swift-mocks` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift) |
 
@@ -125,9 +125,9 @@ When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>
 | [`grpc/php`](plugins/grpc/php/versions) | `v1.84.0` | `grpc_php_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
 | [`grpc/python`](plugins/grpc/python/versions) | `v1.84.0` | `grpc_python_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
 | [`grpc/ruby`](plugins/grpc/ruby/versions) | `v1.84.0` | `grpc_ruby_plugin` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc](https://github.com/grpc/grpc) |
-| [`grpc/swift`](plugins/grpc/swift/versions) | `v1.27.6` | `protoc-gen-grpc-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [grpc/grpc-swift](https://github.com/grpc/grpc-swift) — `v1` release line (`v2+` moved to `grpc/swift-protobuf`) |
+| [`grpc/swift`](plugins/grpc/swift/versions) | `v1.27.6` | `protoc-gen-grpc-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [grpc/grpc-swift](https://github.com/grpc/grpc-swift). `v1` release line (`v2+` moved to `grpc/swift-protobuf`) |
 | [`grpc/swift-protobuf`](plugins/grpc/swift-protobuf/versions) | `v2.4.1` | `protoc-gen-grpc-swift-2` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [grpc/grpc-swift-protobuf](https://github.com/grpc/grpc-swift-protobuf) |
-| [`grpc/web`](plugins/grpc/web/versions) | `v2.1.1` | `protoc-gen-grpc-web` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc-web](https://github.com/grpc/grpc-web) — Requires `opt: mode=...` (e.g. `import_style=commonjs,mode=grpcwebtext`) |
+| [`grpc/web`](plugins/grpc/web/versions) | `v2.1.1` | `protoc-gen-grpc-web` | `bazel` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, `windows/amd64` | [grpc/grpc-web](https://github.com/grpc/grpc-web). Requires `opt: mode=...` (e.g. `import_style=commonjs,mode=grpcwebtext`) |
 
 ### gRPC-Gateway & OpenAPI (`grpc-ecosystem/*`)
 
@@ -141,17 +141,17 @@ When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>
 
 | Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [`bufbuild/connect-es`](plugins/bufbuild/connect-es/versions) | `v0.13.0` | `protoc-gen-connect-es` | `node` | all 6 | [bufbuild/connect-es](https://github.com/bufbuild/connect-es) — Legacy pre-`connectrpc` (v0) generator; prefer `bufbuild/es` (v2+) or `connectrpc/es` |
-| [`bufbuild/connect-go`](plugins/bufbuild/connect-go/versions) | `v1.10.0` | `protoc-gen-connect-go` | `go` | all 6 | [bufbuild/connect-go](https://github.com/bufbuild/connect-go) — Legacy pre-`connectrpc` package; prefer `connectrpc/go` |
-| [`bufbuild/connect-kotlin`](plugins/bufbuild/connect-kotlin/versions) | `v0.1.10` | `protoc-gen-connect-kotlin` | `jvm` | all 6 | [bufbuild/connect-kotlin](https://github.com/bufbuild/connect-kotlin) — Frozen; moved to `connectrpc/kotlin` |
-| [`bufbuild/connect-query`](plugins/bufbuild/connect-query/versions) | `v0.4.1` | `protoc-gen-connect-query` | `node` | all 6 | [bufbuild/connect-query](https://github.com/bufbuild/connect-query) — Legacy v0 generator; prefer `connectrpc/query-es` |
-| [`bufbuild/connect-swift`](plugins/bufbuild/connect-swift/versions) | `v0.7.0` | `protoc-gen-connect-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift) — Frozen; moved to `connectrpc/swift` |
-| [`bufbuild/connect-swift-mocks`](plugins/bufbuild/connect-swift-mocks/versions) | `v0.7.0` | `protoc-gen-connect-swift-mocks` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift) — Frozen; moved to `connectrpc/swift-mocks` |
-| [`bufbuild/connect-web`](plugins/bufbuild/connect-web/versions) | `v0.11.0` | `protoc-gen-connect-web` | `node` | all 6 | [bufbuild/connect-es](https://github.com/bufbuild/connect-es) — Legacy Connect-Web generator; prefer `bufbuild/es` |
+| [`bufbuild/connect-es`](plugins/bufbuild/connect-es/versions) | `v0.13.0` | `protoc-gen-connect-es` | `node` | all 6 | [bufbuild/connect-es](https://github.com/bufbuild/connect-es). Legacy pre-`connectrpc` (v0) generator. Prefer `bufbuild/es` (v2+) or `connectrpc/es` |
+| [`bufbuild/connect-go`](plugins/bufbuild/connect-go/versions) | `v1.10.0` | `protoc-gen-connect-go` | `go` | all 6 | [bufbuild/connect-go](https://github.com/bufbuild/connect-go). Legacy pre-`connectrpc` package. Prefer `connectrpc/go` |
+| [`bufbuild/connect-kotlin`](plugins/bufbuild/connect-kotlin/versions) | `v0.1.10` | `protoc-gen-connect-kotlin` | `jvm` | all 6 | [bufbuild/connect-kotlin](https://github.com/bufbuild/connect-kotlin). Frozen, moved to `connectrpc/kotlin` |
+| [`bufbuild/connect-query`](plugins/bufbuild/connect-query/versions) | `v0.4.1` | `protoc-gen-connect-query` | `node` | all 6 | [bufbuild/connect-query](https://github.com/bufbuild/connect-query). Legacy v0 generator. Prefer `connectrpc/query-es` |
+| [`bufbuild/connect-swift`](plugins/bufbuild/connect-swift/versions) | `v0.7.0` | `protoc-gen-connect-swift` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift). Frozen, moved to `connectrpc/swift` |
+| [`bufbuild/connect-swift-mocks`](plugins/bufbuild/connect-swift-mocks/versions) | `v0.7.0` | `protoc-gen-connect-swift-mocks` | `swift` | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` | [connectrpc/connect-swift](https://github.com/connectrpc/connect-swift). Frozen, moved to `connectrpc/swift-mocks` |
+| [`bufbuild/connect-web`](plugins/bufbuild/connect-web/versions) | `v0.11.0` | `protoc-gen-connect-web` | `node` | all 6 | [bufbuild/connect-es](https://github.com/bufbuild/connect-es). Legacy Connect-Web generator. Prefer `bufbuild/es` |
 | [`bufbuild/es`](plugins/bufbuild/es/versions) | `v2.16.0` | `protoc-gen-es` | `node` | all 6 | [bufbuild/protobuf-es](https://github.com/bufbuild/protobuf-es) |
 | [`bufbuild/grpc-py`](plugins/bufbuild/grpc-py/versions) | `v0.4.0` | `protoc-gen-grpc-py` | `python` | all 6 | [bufbuild/protoc-gen-grpc-py](https://github.com/bufbuild/protoc-gen-grpc-py) |
 | [`bufbuild/knit-ts`](plugins/bufbuild/knit-ts/versions) | `v0.0.7` | `protoc-gen-knit-ts` | `node` (runtime) | all 6 | [bufbuild/knit-ts](https://github.com/bufbuild/knit-ts) |
-| [`bufbuild/protoschema-bigquery`](plugins/bufbuild/protoschema-bigquery/versions) | `v0.1.3` | `protoc-gen-bigquery` | `go` | all 6 | [bufbuild/protoschema-plugins](https://github.com/bufbuild/protoschema-plugins) — Frozen at `v0.1.3` (removed upstream in later releases) |
+| [`bufbuild/protoschema-bigquery`](plugins/bufbuild/protoschema-bigquery/versions) | `v0.1.3` | `protoc-gen-bigquery` | `go` | all 6 | [bufbuild/protoschema-plugins](https://github.com/bufbuild/protoschema-plugins). Frozen at `v0.1.3` (removed upstream in later releases) |
 | [`bufbuild/protoschema-jsonschema`](plugins/bufbuild/protoschema-jsonschema/versions) | `v0.6.0` | `protoc-gen-jsonschema` | `go` | all 6 | [bufbuild/protoschema-plugins](https://github.com/bufbuild/protoschema-plugins) |
 | [`bufbuild/protoschema-pubsub`](plugins/bufbuild/protoschema-pubsub/versions) | `v0.6.0` | `protoc-gen-pubsub` | `go` | all 6 | [bufbuild/protoschema-plugins](https://github.com/bufbuild/protoschema-plugins) |
 | [`bufbuild/py`](plugins/bufbuild/py/versions) | `v0.6.0` | `protoc-gen-py` | `python` | all 6 | [bufbuild/protobuf-py](https://github.com/bufbuild/protobuf-py) |
@@ -164,7 +164,7 @@ When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>
 | Plugin | Latest | Entrypoint | Kind | Platforms | Upstream & Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [`anthropics/buffa`](plugins/anthropics/buffa/versions) | `v0.9.2` | `protoc-gen-buffa` | `rust` | all 6 | [anthropics/buffa](https://github.com/anthropics/buffa) |
-| [`anthropics/connect-rust`](plugins/anthropics/connect-rust/versions) | `v0.7.0` | `protoc-gen-connect-rust` | `rust` | all 6 | [connectrpc/connect-rust](https://github.com/connectrpc/connect-rust) — Frozen; moved to `connectrpc/rust` (requires `opt: extern_path=...`) |
+| [`anthropics/connect-rust`](plugins/anthropics/connect-rust/versions) | `v0.7.0` | `protoc-gen-connect-rust` | `rust` | all 6 | [connectrpc/connect-rust](https://github.com/connectrpc/connect-rust). Frozen, moved to `connectrpc/rust` (requires `opt: extern_path=...`) |
 
 ### Swift Protobuf (`apple/*`)
 
@@ -202,10 +202,10 @@ When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>
 
 ### Repository Layout
 
-- **[`catalog.yaml`](catalog.yaml)** — Declarative index of all 73 plugins (`source`, `kind`, `entrypoint`, `platforms` or `assets`, and kind-specific recipe parameters), the target `registry`, the digest-pinned Linux `base` image, exact pinned `toolchains` (`rust`, `swift`, `dart`, `jvm`, `node`, `python`, `uv`), and pinned `sdks` (`swift` static Linux SDK SHA-256).
-- **`plugins/<owner>/<plugin>/versions`** — Published version tags in ascending order, one per line (`v1.36.12`, or two-component `v36.2` where upstream releases use two-component numbering), decoupled from `catalog.yaml` so automated version bumps touch one line per file.
-- **`plugins/<owner>/<plugin>/files/`** — Optional overlay files copied into an upstream source archive prior to building (for example [`plugins/protocolbuffers/csharp/files/`](plugins/protocolbuffers/csharp/files) provides the Bazel `cc_binary` target upstream `protobuf` omits).
-- **[`cmd/catalog`](cmd/catalog/main.go)** — Pipeline CLI (`check`, `plan`, `tree`, `publish`, `bump`, `toolchain`, `target`, `sdk`, `jdk`).
+- **[`catalog.yaml`](catalog.yaml)**: Declarative index of all 73 plugins (`source`, `kind`, `entrypoint`, `platforms` or `assets`, and kind-specific recipe parameters), the target `registry`, the digest-pinned Linux `base` image, exact pinned `toolchains` (`rust`, `swift`, `dart`, `jvm`, `node`, `python`, `uv`), and pinned `sdks` (`swift` static Linux SDK SHA-256).
+- **`plugins/<owner>/<plugin>/versions`**: Published version tags in ascending order, one per line (`v1.36.12`, or two-component `v36.2` where upstream releases use two-component numbering), decoupled from `catalog.yaml` so automated version bumps touch one line per file.
+- **`plugins/<owner>/<plugin>/files/`**: Optional overlay files copied into an upstream source archive prior to building (for example [`plugins/protocolbuffers/csharp/files/`](plugins/protocolbuffers/csharp/files) provides the Bazel `cc_binary` target upstream `protobuf` omits).
+- **[`cmd/catalog`](cmd/catalog/main.go)**: Pipeline CLI (`check`, `plan`, `tree`, `publish`, `bump`, `toolchain`, `target`, `sdk`, `jdk`).
 
 ### Recipe Kinds
 
@@ -223,16 +223,16 @@ When migrating an existing project with `pb migrate`, all 73 catalogued `<owner>
 
 ### Build, Probe & Linking Invariants
 
-- **CodeGeneratorRequest protocol probe**: Every built platform tree matching the runner host is probed with a synthetic `proto3` `CodeGeneratorRequest` (message pair + service) before staging. Any non-zero exit, malformed `CodeGeneratorResponse`, plugin error string, or empty file list fails the build — unless the plugin is marked `silent: true` (for generators like `bufbuild/validate-java` that emit files only when specific custom options are imported) or supplies a probe-only `parameter` (such as `extern_path=.=crate::proto` on `connectrpc/rust`).
-- **macOS library hygiene**: Native-built (`bazel`, `rust`, `swift`, `dart`) and bundled-runtime (`jvm`, `python`, and `node (runtime)`'s `node` launcher) `darwin/*` binaries are inspected before staging to guarantee Mach-O linkage references only Apple system libraries (`/usr/lib/...`, `/System/Library/...`) or `@rpath` / `@executable_path` / `@loader_path` libraries bundled strictly inside the plugin tree itself — rejecting accidental runner/Homebrew dylib leaks.
-- **Lifecycle controls (`frozen` & `line`)**: Plugins marked `frozen: true` are excluded from `catalog bump` (completed legacy names); plugins setting `line: v1` (`grpc/swift`) track only that major release line.
+- **CodeGeneratorRequest protocol probe**: Every built platform tree matching the runner host is probed with a synthetic `proto3` `CodeGeneratorRequest` (message pair + service) before staging. Any non-zero exit, malformed `CodeGeneratorResponse`, plugin error string, or empty file list fails the build unless the plugin is marked `silent: true` (for generators like `bufbuild/validate-java` that emit files only when specific custom options are imported) or supplies a probe-only `parameter` (such as `extern_path=.=crate::proto` on `connectrpc/rust`).
+- **macOS library hygiene**: Native-built (`bazel`, `rust`, `swift`, `dart`) and bundled-runtime (`jvm`, `python`, and `node (runtime)`'s `node` launcher) `darwin/*` binaries are inspected before staging to guarantee Mach-O linkage references only Apple system libraries (`/usr/lib/...`, `/System/Library/...`) or `@rpath` / `@executable_path` / `@loader_path` libraries bundled strictly inside the plugin tree itself, rejecting accidental runner/Homebrew dylib leaks.
+- **Lifecycle controls (`frozen` & `line`)**: Plugins marked `frozen: true` are excluded from `catalog bump` (completed legacy names), and plugins setting `line: v1` (`grpc/swift`) track only that major release line.
 
 ### CI, Bump & Publish Pipelines
 
-- **[`publish.yaml`](.github/workflows/publish.yaml)** *(push to `main` or `workflow_dispatch` on `main`)*: `catalog plan` computes `(plugin, version)` pairs lacking a keyless-signed OCI manifest list in GHCR (optionally scoped to a comma-separated subset via `workflow_dispatch` `plugins` / `catalog plan --plugins`). Cross-building kinds (`go`, `node`, `release`, `jvm`, `python`) build all platforms and publish in one job; native kinds (`bazel`, `swift`, `dart`, `rust`) build per-platform tree artifacts across matrix runners and assemble/publish once all platform trees succeed. `catalog publish` writes the multi-platform index via `ocifs.Publish` (refusing tag-digest overwrites) and signs recursively with keyless `cosign sign`. Already-signed tags are immutable on normal runs; an explicit `workflow_dispatch` on `main` with `republish: true` (or local `catalog publish --force`) opts into rebuilding and overwriting planned existing tags for repair.
-- **[`bump.yaml`](.github/workflows/bump.yaml)** *(weekly schedule or `workflow_dispatch`)*: Appends newly released upstream versions above each non-`frozen` plugin's current maximum and opens a pull request; merging triggers `publish`. Historical versions below the highest tag are added manually.
+- **[`publish.yaml`](.github/workflows/publish.yaml)** *(push to `main` or `workflow_dispatch` on `main`)*: `catalog plan` computes `(plugin, version)` pairs lacking a keyless-signed OCI manifest list in GHCR (optionally scoped to a comma-separated subset via `workflow_dispatch` `plugins` / `catalog plan --plugins`). Cross-building kinds (`go`, `node`, `release`, `jvm`, `python`) build all platforms and publish in one job, while native kinds (`bazel`, `swift`, `dart`, `rust`) build per-platform tree artifacts across matrix runners and assemble/publish once all platform trees succeed. `catalog publish` writes the multi-platform index via `ocifs.Publish` (refusing tag-digest overwrites) and signs recursively with keyless `cosign sign`. Already-signed tags are immutable on normal runs. An explicit `workflow_dispatch` on `main` with `republish: true` (or local `catalog publish --force`) opts into rebuilding and overwriting planned existing tags for repair.
+- **[`bump.yaml`](.github/workflows/bump.yaml)** *(weekly schedule or `workflow_dispatch`)*: Appends newly released upstream versions above each non-`frozen` plugin's current maximum and opens a pull request. Merging triggers `publish`. Historical versions below the highest tag are added manually.
 - **[`ci.yaml`](.github/workflows/ci.yaml)** *(pull requests & `main`)*: Runs `gofmt`, `go mod tidy -diff`, `go vet`, `catalog check`, and `PBPLUGINS_LIVE=1 go test ./...` across `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, and `windows-2025`.
-- **Transient HTTP resilience**: Upstream metadata, archive, and checksum fetches retry `429` and `5xx` responses up to 5 times (honoring `Retry-After` up to 60s, otherwise exponential backoff from 1s); all other status codes and transport errors fail immediately.
+- **Transient HTTP resilience**: Upstream metadata, archive, and checksum fetches retry `429` and `5xx` responses up to 5 times (honoring `Retry-After` up to 60s, otherwise exponential backoff from 1s). All other status codes and transport errors fail immediately.
 
 ### Running `cmd/catalog` Locally
 
@@ -243,12 +243,12 @@ go run ./cmd/catalog tree protocolbuffers/go v1.36.12 --platform linux/amd64,lin
 go run ./cmd/catalog publish protocolbuffers/go v1.36.12 --trees trees
 ```
 
-`tree` for native kinds (`bazel`, `swift`, `dart`, `rust`) builds the host platform; `publish` requires trees for every platform the plugin serves, `cosign` on `PATH`, and ambient registry credentials (`~/.docker/config.json` or `$DOCKER_CONFIG/config.json`).
+`tree` for native kinds (`bazel`, `swift`, `dart`, `rust`) builds the host platform. `publish` requires trees for every platform the plugin serves, `cosign` on `PATH`, and ambient registry credentials (`~/.docker/config.json` or `$DOCKER_CONFIG/config.json`).
 
 ---
 
 ## License
 
-The catalog build tooling, recipes, workflow definitions, and metadata in this repository are licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
+The catalog build tooling, recipes, workflow definitions, and metadata in this repository are licensed under the **Apache License 2.0**. See [LICENSE](LICENSE).
 
-Packaged upstream `protoc` plugins — along with any bundled language runtimes, Linux base image layers (`gcr.io/distroless/cc-debian13`), or shared libraries distributed inside their GHCR OCI artifacts — are third-party works and remain under their respective upstream licenses and copyright notices. Check each plugin and upstream component repository for its exact license terms before use.
+Packaged upstream `protoc` plugins, along with any bundled language runtimes, Linux base image layers (`gcr.io/distroless/cc-debian13`), or shared libraries distributed inside their GHCR OCI artifacts, are third-party works and remain under their respective upstream licenses and copyright notices. Check each plugin and upstream component repository for its exact license terms before use.
