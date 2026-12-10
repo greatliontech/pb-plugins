@@ -51,7 +51,7 @@ generate:
     - files:
         - "**/*.proto"
       option: go_package
-      cel: "\"github.com/acme/orders/gen/go/\" + dir(file)"
+      cel: "'github.com/acme/orders/gen/go/' + dir(file)"
 ```
 
 Pin manifest-list digests and Sigstore provenance in `pb.lock` and generate code:
