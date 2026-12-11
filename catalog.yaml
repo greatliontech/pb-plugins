@@ -22,6 +22,7 @@ toolchains:
   dart: 3.13.5
   jvm: 21.0.12.1+1
   node: 24.21.0
+  bun: 1.4.2
   # The python kind's interpreter (CPython's version and
   # python-build-standalone's release) and installer, which a build
   # fetches for itself at their published checksums.
@@ -78,6 +79,7 @@ plugins:
     package: cmd/protoc-gen-connect-go
     entrypoint: protoc-gen-connect-go
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+    frozen: true
   bufbuild/validate-go:
     source: https://github.com/bufbuild/protoc-gen-validate
     kind: go
@@ -190,6 +192,7 @@ plugins:
     package: .
     entrypoint: protoc-gen-go-json
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+    frozen: true
   community/pseudomuto-doc:
     source: https://github.com/pseudomuto/protoc-gen-doc
     kind: go
@@ -251,6 +254,7 @@ plugins:
     package: "@bufbuild/protoc-gen-connect-es"
     entrypoint: protoc-gen-connect-es
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+    frozen: true
   # The package deprecated upstream, its last release the one published.
   bufbuild/connect-web:
     source: https://github.com/bufbuild/connect-es
@@ -258,6 +262,7 @@ plugins:
     package: "@bufbuild/protoc-gen-connect-web"
     entrypoint: protoc-gen-connect-web
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+    frozen: true
   # connect-query before its move to connectrpc; the package deprecated
   # upstream, its last release the one published.
   bufbuild/connect-query:
@@ -266,6 +271,7 @@ plugins:
     package: "@bufbuild/protoc-gen-connect-query"
     entrypoint: protoc-gen-connect-query
     platforms: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+    frozen: true
   connectrpc/query-es:
     source: https://github.com/connectrpc/connect-query-es
     kind: node

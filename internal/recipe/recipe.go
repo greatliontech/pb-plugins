@@ -47,6 +47,12 @@ func Build(ctx context.Context, c *catalog.Catalog, name, version string, platfo
 	if !ok {
 		return fmt.Errorf("%s: not in the catalog", name)
 	}
+	if !catalog.IsVersion(version) {
+		return fmt.Errorf("%s: version %q is no vMAJOR.MINOR[.PATCH]", name, version)
+	}
+	if len(platforms) == 0 {
+		return fmt.Errorf("%s: no platforms", name)
+	}
 	// The builders run their tools in a throwaway directory, so the
 	// trees' location is fixed before any of them runs.
 	out, err := filepath.Abs(out)
@@ -57,20 +63,27 @@ func Build(ctx context.Context, c *catalog.Catalog, name, version string, platfo
 	for _, pl := range p.PlatformsOf() {
 		served[pl] = true
 	}
+	seen := map[string]bool{}
 	for _, pl := range platforms {
 		if !served[pl] {
 			return fmt.Errorf("%s: does not serve %s", name, pl)
 		}
+		if seen[pl] {
+			return fmt.Errorf("%s: platform %q listed more than once", name, pl)
+		}
+		seen[pl] = true
 		if p.Kind.Native() && pl != Host() {
 			return fmt.Errorf("%s: a %s recipe builds on the platform itself; the host is %s, not %s", name, p.Kind, Host(), pl)
-		}
-		if err := os.MkdirAll(TreeDir(out, pl), 0o755); err != nil {
-			return err
 		}
 	}
 	build, ok := builders[p.Kind]
 	if !ok {
 		return fmt.Errorf("%s: unknown kind %q", name, p.Kind)
+	}
+	for _, pl := range platforms {
+		if err := os.MkdirAll(TreeDir(out, pl), 0o755); err != nil {
+			return err
+		}
 	}
 	if err := build(ctx, c, name, p, version, platforms, out); err != nil {
 		return err

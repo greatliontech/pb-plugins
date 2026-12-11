@@ -9,12 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"strings"
 )
 
 // Client reads a registry.
@@ -31,23 +31,32 @@ func New(opts ...remote.Option) *Client {
 	return &Client{opts: opts}
 }
 
+// TagDigest resolves a tag's manifest digest in a single HEAD request.
+// A registry answering not-found for the tag or the repository reports
+// ("", false, nil); any other failure is returned as an error, so an
+// unreachable registry never reads as an absent tag.
+func (c *Client) TagDigest(ctx context.Context, reference string) (string, bool, error) {
+	ref, err := name.ParseReference(reference)
+	if err != nil {
+		return "", false, err
+	}
+	desc, err := remote.Head(ref, append(c.opts[:len(c.opts):len(c.opts)], remote.WithContext(ctx))...)
+	if err == nil {
+		return desc.Digest.String(), true, nil
+	}
+	if isNotFound(err) {
+		return "", false, nil
+	}
+	return "", false, fmt.Errorf("%s: %w", reference, err)
+}
+
 // TagExists reports whether the reference's tag names a manifest.
 // A registry answering not-found for the tag or the repository
 // reports false; any other failure is an error, so an unreachable
 // registry never reads as an absent tag.
 func (c *Client) TagExists(ctx context.Context, reference string) (bool, error) {
-	ref, err := name.ParseReference(reference)
-	if err != nil {
-		return false, err
-	}
-	_, err = remote.Head(ref, append(c.opts[:len(c.opts):len(c.opts)], remote.WithContext(ctx))...)
-	if err == nil {
-		return true, nil
-	}
-	if isNotFound(err) {
-		return false, nil
-	}
-	return false, fmt.Errorf("%s: %w", reference, err)
+	_, ok, err := c.TagDigest(ctx, reference)
+	return ok, err
 }
 
 // Digest is the digest of the manifest a reference names, as the
@@ -73,12 +82,8 @@ func (c *Client) Signed(ctx context.Context, reference string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	ok, err := c.TagExists(ctx, reference)
+	digest, ok, err := c.TagDigest(ctx, reference)
 	if err != nil || !ok {
-		return false, err
-	}
-	digest, err := c.Digest(ctx, reference)
-	if err != nil {
 		return false, err
 	}
 	sig, err := SignatureTag(ref.Context().Name() + "@" + digest)

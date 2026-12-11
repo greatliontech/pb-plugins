@@ -3,6 +3,7 @@ package recipe
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -13,6 +14,7 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -122,7 +124,7 @@ func TestExtractURL(t *testing.T) {
 
 // A release asset named by URL is fetched there, its templates
 // filled; one named by its file name under the repository's release
-// at the version's tag.
+// at the version's tag via endpoints.GitHub.
 func TestAssetURL(t *testing.T) {
 	byURL := &catalog.Plugin{Assets: map[string]string{"windows/amd64": "https://h/{version}/p-{version}{exe}"}}
 	if got := assetURL(byURL, "v1.2.0", "windows/amd64"); got != "https://h/1.2.0/p-1.2.0.exe" {
@@ -131,6 +133,12 @@ func TestAssetURL(t *testing.T) {
 	byName := &catalog.Plugin{Repository: "o/r", Tag: "v{version}", Assets: map[string]string{"linux/amd64": "p-{version}-linux.tar.gz"}}
 	if got := assetURL(byName, "v1.2.0", "linux/amd64"); got != "https://github.com/o/r/releases/download/v1.2.0/p-1.2.0-linux.tar.gz" {
 		t.Errorf("by name: %s", got)
+	}
+	saved := endpoints.GitHub
+	endpoints.GitHub = "http://gh.example"
+	defer func() { endpoints.GitHub = saved }()
+	if got := assetURL(byName, "v1.2.0", "linux/amd64"); got != "http://gh.example/o/r/releases/download/v1.2.0/p-1.2.0-linux.tar.gz" {
+		t.Errorf("custom endpoints.GitHub: %s", got)
 	}
 }
 
@@ -481,6 +489,26 @@ func TestBuildRefusals(t *testing.T) {
 	}
 	if err := Build(context.Background(), c, "nobody/none", "v1.0.0", []string{"linux/amd64"}, out); err == nil {
 		t.Error("an unknown plugin built")
+	}
+	for _, badVer := range []string{"", "1.0.0", "v1.0.0-rc1", "../bad"} {
+		if err := Build(context.Background(), c, "protocolbuffers/go", badVer, []string{"linux/amd64"}, out); err == nil || !strings.Contains(err.Error(), "is no vMAJOR") {
+			t.Errorf("bad version %q: %v", badVer, err)
+		}
+	}
+	if err := Build(context.Background(), c, "protocolbuffers/go", "v1.36.12", nil, out); err == nil || !strings.Contains(err.Error(), "no platforms") {
+		t.Errorf("empty platforms: %v", err)
+	}
+	if err := Build(context.Background(), c, "protocolbuffers/go", "v1.36.12", []string{"linux/amd64", "linux/amd64"}, out); err == nil || !strings.Contains(err.Error(), "listed more than once") {
+		t.Errorf("duplicate platform: %v", err)
+	}
+	if err := Build(context.Background(), c, "protocolbuffers/js", "v4.0.3", []string{"linux/amd64", "windows/arm64"}, out); err == nil || !strings.Contains(err.Error(), "does not serve") {
+		t.Errorf("mixed valid + unserved platform: %v", err)
+	}
+	badKind := &catalog.Catalog{Plugins: map[string]*catalog.Plugin{
+		"a/unknown": {Kind: catalog.Kind("bogus"), Entrypoint: "e", Platforms: []string{"linux/amd64"}},
+	}}
+	if err := Build(context.Background(), badKind, "a/unknown", "v1.0.0", []string{"linux/amd64"}, out); err == nil || !strings.Contains(err.Error(), "unknown kind") {
+		t.Errorf("unknown kind: %v", err)
 	}
 	if entries, _ := os.ReadDir(out); len(entries) != 0 {
 		t.Errorf("a refusal wrote %v", entries)
@@ -1781,6 +1809,127 @@ func TestBuildNodeRuntime(t *testing.T) {
 	t.Setenv("NPM_FAKE_LINK", "1")
 	if err := Build(context.Background(), c, "a/b", "v1.0.0", platforms[:1], t.TempDir()); err == nil || !strings.Contains(err.Error(), "linked: a link among the package's files") {
 		t.Errorf("a dependency laid down as a link: %v", err)
+	}
+}
+
+// A compiled node build installs the npm package with bun, compiles
+// per platform via bun build --compile, renames windows .exe outputs
+// to the bare entrypoint name, and probes the host tree.
+func TestBuildNode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bun is a shell script here")
+	}
+	exe := fakePlugin(t)
+	t.Setenv("PROBE_MODE", "file")
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\n" +
+		"if [ \"$1\" = install ]; then\n" +
+		"  mkdir -p node_modules/@o/p/bin\n" +
+		"  printf '{\"bin\":{\"e\":\"bin/e\"},\"type\":\"module\"}' > node_modules/@o/p/package.json\n" +
+		"  printf '#!/usr/bin/env node\\n' > node_modules/@o/p/bin/e\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"target=\"\"; outfile=\"\"\n" +
+		"while [ $# -gt 0 ]; do\n" +
+		"  case \"$1\" in\n" +
+		"    --target=*) target=\"${1#--target=}\" ;;\n" +
+		"    --outfile) outfile=\"$2\"; shift ;;\n" +
+		"  esac\n" +
+		"  shift\n" +
+		"done\n" +
+		"case \"$target\" in\n" +
+		"  *windows*) cp " + exe + " \"${outfile}.exe\" ;;\n" +
+		"  *) cp " + exe + " \"$outfile\" ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "bun"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	platforms := []string{Host(), "windows/amd64"}
+	c := &catalog.Catalog{
+		Toolchains: map[string]string{"bun": "1.4.2"},
+		Plugins: map[string]*catalog.Plugin{
+			"a/b": {Kind: catalog.KindNode, Package: "@o/p", Entrypoint: "e", Platforms: platforms},
+		},
+	}
+	out := t.TempDir()
+	if err := Build(context.Background(), c, "a/b", "v1.0.0", platforms, out); err != nil {
+		t.Fatal(err)
+	}
+	for _, pl := range platforms {
+		tree := TreeDir(out, pl)
+		if fi, err := os.Stat(filepath.Join(tree, "e")); err != nil || fi.Size() == 0 {
+			t.Errorf("%s: missing compiled entrypoint: %v", pl, err)
+		}
+		if _, err := os.Stat(filepath.Join(tree, "e.exe")); err == nil {
+			t.Errorf("%s: unexpected .exe left behind", pl)
+		}
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
+	if len(lines) != 3 || lines[0] != "install --no-progress --ignore-scripts" {
+		t.Errorf("bun calls = %q", lines)
+	}
+}
+
+// The compiled node kind builds and probes a bun-compiled plugin on
+// this host and cross-compiles to another platform (network: npm, bun).
+// Runs where PBPLUGINS_LIVE is set.
+func TestNodeCompiledLive(t *testing.T) {
+	if os.Getenv("PBPLUGINS_LIVE") == "" {
+		t.Skip("PBPLUGINS_LIVE unset")
+	}
+	c, err := catalog.Load("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Plugins["bufbuild/es"]
+	version := p.Versions[len(p.Versions)-1]
+	other := "windows/amd64"
+	if Host() == other {
+		other = "linux/amd64"
+	}
+	platforms := []string{Host(), other}
+	out := t.TempDir()
+	if err := Build(context.Background(), c, "bufbuild/es", version, platforms, out); err != nil {
+		t.Fatalf("bufbuild/es %s: %v", version, err)
+	}
+	for _, pl := range platforms {
+		if fi, err := os.Stat(filepath.Join(TreeDir(out, pl), p.Entrypoint)); err != nil || fi.Size() == 0 {
+			t.Errorf("bufbuild/es %s %s: %v", version, pl, err)
+		}
+	}
+}
+
+// Scanner errors on lines exceeding bufio.MaxScanTokenSize are surfaced
+// by publishedSums and consoleScript rather than silently truncating.
+func TestScannerErrors(t *testing.T) {
+	longLine := strings.Repeat("a", 70*1024)
+	validSum := strings.Repeat("a", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Precede the overlong line with a valid entry so len(sums) > 0 and
+		// only sc.Err() can catch the scanner truncation.
+		fmt.Fprintf(w, "%s  valid.tar.gz\n%s  overlong.tar.gz\n", validSum, longLine)
+	}))
+	defer srv.Close()
+	if _, err := publishedSums(context.Background(), srv.URL); !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("publishedSums on >64KiB line = %v, want bufio.ErrTooLong", err)
+	}
+
+	app := t.TempDir()
+	dist := filepath.Join(app, "pkg-1.0.0.dist-info")
+	if err := os.MkdirAll(dist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "entry_points.txt"), []byte("[console_scripts]\n"+longLine+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := consoleScript(app, "pkg", "e"); !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("consoleScript on >64KiB line = %v, want bufio.ErrTooLong", err)
 	}
 }
 

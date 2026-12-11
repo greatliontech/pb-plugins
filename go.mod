@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/goccy/go-yaml v1.19.2
 	github.com/google/go-containerregistry v0.22.1
-	github.com/greatliontech/ocifs v0.15.2
+	github.com/greatliontech/ocifs v0.15.4
 	golang.org/x/mod v0.41.0
 	google.golang.org/protobuf v1.36.12
 )
@@ -15,8 +15,8 @@ require (
 	github.com/docker/docker-credential-helpers v0.9.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/greatliontech/hamt v0.1.3 // indirect
-	github.com/greatliontech/oslock v0.1.0 // indirect
-	github.com/greatliontech/pando v0.1.2 // indirect
+	github.com/greatliontech/oslock v0.1.1 // indirect
+	github.com/greatliontech/pando v0.1.3 // indirect
 	github.com/greatliontech/xaes v0.1.0 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.10 // indirect

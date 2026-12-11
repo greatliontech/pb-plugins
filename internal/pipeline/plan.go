@@ -120,14 +120,14 @@ func Compute(ctx context.Context, c *catalog.Catalog, exists Exists, all bool, o
 					plan.Trees.Include = append(plan.Trees.Include, Tree{
 						Plugin: name, Version: v, Kind: string(p.Kind), Platforms: pl,
 						Runner: runners[pl], Build: build, Tree: build + "-" + os + "-" + arch,
-						Toolchain: c.Installed(p.Kind),
+						Toolchain: c.Installed(p),
 					})
 				}
 			} else {
 				plan.Cross.Include = append(plan.Cross.Include, Tree{
 					Plugin: name, Version: v, Kind: string(p.Kind), Platforms: strings.Join(p.PlatformsOf(), ","),
 					Runner: CrossRunner, Build: build, Tree: build + "-cross",
-					Toolchain: c.Installed(p.Kind),
+					Toolchain: c.Installed(p),
 				})
 			}
 		}
@@ -136,11 +136,13 @@ func Compute(ctx context.Context, c *catalog.Catalog, exists Exists, all bool, o
 	return plan, nil
 }
 
-// BuildID names a plugin version in artifact names: the name's slash
-// a hyphen, so `protocolbuffers/go` at `v1.36.12` is
-// `protocolbuffers-go-v1.36.12`.
+// BuildID names a plugin version in artifact names, injectively:
+// because plugin names match owner/plugin using single hyphens only,
+// replacing `/` with `--` and joining the version with `--` uniquely
+// encodes (owner, plugin, version) — e.g. `protocolbuffers/go` at
+// `v1.36.12` is `protocolbuffers--go--v1.36.12`.
 func BuildID(name, version string) string {
-	return strings.ReplaceAll(name, "/", "-") + "-" + version
+	return strings.ReplaceAll(name, "/", "--") + "--" + version
 }
 
 // String renders the plan for a reader.

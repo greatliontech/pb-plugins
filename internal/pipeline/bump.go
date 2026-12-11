@@ -27,48 +27,129 @@ type Discover func(ctx context.Context, p *catalog.Plugin) ([]string, error)
 // by plugin. Versions below the highest are never backfilled: what
 // the catalog skipped stays skipped, and a version enters by a hand
 // edit alone. A frozen plugin is passed over whole; one naming a
-// line takes that major's versions alone.
+// line takes that major's versions alone. A non-frozen plugin with an
+// empty versions file is refused rather than backfilling its entire
+// upstream history. All upstream queries complete (memoized by source)
+// before any versions file is mutated.
 func Bump(ctx context.Context, c *catalog.Catalog, discover Discover) (map[string][]string, error) {
-	added := map[string][]string{}
+	type planned struct {
+		name  string
+		fresh []string
+	}
+	var updates []planned
+	cache := map[string][]string{}
 	for _, name := range c.Names() {
 		p := c.Plugins[name]
 		if p.Frozen {
 			continue
 		}
-		found, err := discover(ctx, p)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
+		if len(p.Versions) == 0 {
+			return nil, fmt.Errorf("%s: versions file is empty; seed an initial version before bumping", name)
 		}
-		highest := ""
-		if len(p.Versions) > 0 {
-			highest = p.Versions[len(p.Versions)-1]
+		var found []string
+		if key, ok := upstreamSourceKey(p); ok {
+			if cached, hit := cache[key]; hit {
+				found = cached
+			} else {
+				var err error
+				found, err = discover(ctx, p)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", name, err)
+				}
+				cache[key] = found
+			}
+		} else {
+			var err error
+			found, err = discover(ctx, p)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
 		}
-		var fresh []string
-		seen := map[string]bool{}
+		highest := p.Versions[len(p.Versions)-1]
+		wantDots := strings.Count(highest, ".")
+		byCanon := map[string]string{}
 		for _, v := range found {
-			if !catalog.IsVersion(v) || seen[v] {
+			if !catalog.IsVersion(v) {
 				continue
 			}
-			if highest != "" && semver.Compare(v, highest) <= 0 {
+			if semver.Compare(v, highest) <= 0 {
 				continue
 			}
 			if p.Line != "" && semver.Major(v) != p.Line {
 				continue
 			}
-			seen[v] = true
-			fresh = append(fresh, v)
+			canon := semver.Canonical(v)
+			if prev, exists := byCanon[canon]; !exists || preferVersionSpelling(v, prev, wantDots) {
+				byCanon[canon] = v
+			}
 		}
-		if len(fresh) == 0 {
+		if len(byCanon) == 0 {
 			continue
 		}
+		fresh := make([]string, 0, len(byCanon))
+		for _, v := range byCanon {
+			fresh = append(fresh, v)
+		}
 		sort.Slice(fresh, func(i, j int) bool { return semver.Compare(fresh[i], fresh[j]) < 0 })
-		if err := catalog.AppendVersions(c.VersionsPath(name), fresh); err != nil {
+		updates = append(updates, planned{name: name, fresh: fresh})
+	}
+	added := make(map[string][]string, len(updates))
+	for _, u := range updates {
+		if err := catalog.AppendVersions(c.VersionsPath(u.name), u.fresh); err != nil {
 			return nil, err
 		}
-		p.Versions = append(p.Versions, fresh...)
-		added[name] = fresh
+		p := c.Plugins[u.name]
+		p.Versions = append(p.Versions, u.fresh...)
+		added[u.name] = u.fresh
 	}
 	return added, nil
+}
+
+// preferVersionSpelling deterministically chooses between two
+// SemVer-equal spellings (such as v36.2 and v36.2.0): prefer the
+// component count matching the plugin's existing highest version, then
+// 3-component tags over 2-component tags, then lexicographical order.
+func preferVersionSpelling(candidate, existing string, wantDots int) bool {
+	cDots, eDots := strings.Count(candidate, "."), strings.Count(existing, ".")
+	if (cDots == wantDots) != (eDots == wantDots) {
+		return cDots == wantDots
+	}
+	if cDots != eDots {
+		return cDots > eDots
+	}
+	return candidate < existing
+}
+
+// upstreamSourceKey identifies the upstream version source a plugin
+// queries so plugins sharing a repository, Go module, npm package,
+// Maven coordinate, crate, or PyPI project reuse one discovery call.
+func upstreamSourceKey(p *catalog.Plugin) (string, bool) {
+	switch p.Kind {
+	case catalog.KindGo:
+		if p.Repository != "" {
+			return "release:" + p.Repository + "\x00" + p.Tag, true
+		}
+		return "go:" + p.Module, true
+	case catalog.KindNode:
+		return "npm:" + p.Package, true
+	case catalog.KindRelease:
+		switch {
+		case p.Maven != "":
+			return "maven:" + p.Maven, true
+		case p.Npm != "":
+			return "npm:" + p.Npm, true
+		}
+		return "release:" + p.Repository + "\x00" + p.Tag, true
+	case catalog.KindBazel, catalog.KindSwift, catalog.KindDart:
+		return "release:" + p.Repository + "\x00" + p.Tag, true
+	case catalog.KindRust:
+		return "crates:" + p.Crate, true
+	case catalog.KindJvm:
+		return "maven:" + p.Maven, true
+	case catalog.KindPython:
+		return "pypi:" + p.Pypi, true
+	}
+	return "", false
 }
 
 // Upstream discovers versions from where each kind's versions live:

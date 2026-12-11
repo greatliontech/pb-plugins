@@ -1,8 +1,11 @@
 package catalog
 
 import (
+	"bufio"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -24,6 +27,20 @@ func TestRepositoryCatalogLoads(t *testing.T) {
 	if got := c.Reference("protocolbuffers/go", "v1.36.12"); got != "ghcr.io/greatliontech/pb-plugins/protocolbuffers/go:v1.36.12" {
 		t.Errorf("reference %s", got)
 	}
+	if c.Toolchains["bun"] == "" {
+		t.Error("repository catalog must pin bun toolchain")
+	}
+	for _, frozen := range []string{
+		"bufbuild/connect-go",
+		"bufbuild/connect-es",
+		"bufbuild/connect-web",
+		"bufbuild/connect-query",
+		"community/mitchellh-go-json",
+	} {
+		if p := c.Plugins[frozen]; p == nil || !p.Frozen {
+			t.Errorf("%s: expected frozen: true", frozen)
+		}
+	}
 }
 
 func write(t *testing.T, dir, catalogYAML string, versions map[string]string) {
@@ -42,7 +59,7 @@ func write(t *testing.T, dir, catalogYAML string, versions map[string]string) {
 	}
 }
 
-var head = "registry: r.example/p\nbase: r.example/base@sha256:" + "ab" + "\ntoolchains:\n  rust: 1.98.1\n  swift: 6.4.0\n  dart: 3.13.5\n  jvm: 21.0.12.1+1\n  node: 24.21.0\nsdks:\n  swift: " + strings.Repeat("ab", 32) + "\nplugins:\n"
+var head = "registry: r.example/p\nbase: r.example/base@sha256:" + "ab" + "\ntoolchains:\n  rust: 1.98.1\n  swift: 6.4.0\n  dart: 3.13.5\n  jvm: 21.0.12.1+1\n  node: 24.21.0\n  bun: 1.4.2\nsdks:\n  swift: " + strings.Repeat("ab", 32) + "\nplugins:\n"
 
 // Validate refuses each malformed shape naming the plugin and the
 // fault, and admits the well-formed ones, two-component versions
@@ -162,9 +179,12 @@ func TestValidate(t *testing.T) {
 }
 
 // A versions file's comments and blank lines are read past; the
-// bump's append lands one tag per line.
+// bump's append lands one tag per line atomically, inserting a
+// separating newline when the file lacks a trailing one, and
+// ReadVersions surfaces scanner errors on overlong lines.
 func TestVersionsFile(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "versions")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "versions")
 	if err := os.WriteFile(p, []byte("# first\nv1.0.0\n\n  v1.1.0 \n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +197,43 @@ func TestVersionsFile(t *testing.T) {
 	}
 	if strings.Join(vs, " ") != "v1.0.0 v1.1.0 v1.2.0 v2.0.0" {
 		t.Errorf("read %v", vs)
+	}
+
+	// File without trailing newline does not corrupt the last line.
+	noNL := filepath.Join(dir, "versions-no-nl")
+	if err := os.WriteFile(noNL, []byte("v1.0.0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendVersions(noNL, []string{"v1.1.0"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(noNL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "v1.0.0\nv1.1.0\n" {
+		t.Errorf("no-trailing-newline append = %q, want %q", raw, "v1.0.0\nv1.1.0\n")
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(noNL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fi.Mode().Perm(); got != 0o644 {
+			t.Errorf("AppendVersions mode = %#o, want %#o", got, 0o644)
+		}
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(dir, ".versions-*")); len(leftovers) != 0 {
+		t.Errorf("temp files left behind: %v", leftovers)
+	}
+
+	// Overlong line triggers scanner error instead of silently truncating.
+	huge := filepath.Join(dir, "versions-huge")
+	if err := os.WriteFile(huge, []byte("v1.0.0\n"+strings.Repeat("x", 70*1024)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadVersions(huge); !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("ReadVersions on >64KiB line = %v, want bufio.ErrTooLong", err)
 	}
 }
 
@@ -313,13 +370,30 @@ func TestToolchainsPinned(t *testing.T) {
 	}
 	compiled := "  e/f:\n    source: s\n    kind: node\n    package: p\n    entrypoint: e\n    platforms: [linux/amd64]\n"
 	write(t, dir, "registry: r.example/p\nbase: r.example/base@sha256:ab\ntoolchains:\n  swift: 6.4.0\n"+sdk+"plugins:\n"+swift+compiled, map[string]string{"a/b": "v1.0.0\n", "e/f": "v1.0.0\n"})
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "a compiled node recipe needs bun pinned") {
+		t.Errorf("a compiled node recipe without bun pin: %v", err)
+	}
+	write(t, dir, "registry: r.example/p\nbase: r.example/base@sha256:ab\ntoolchains:\n  swift: 6.4.0\n  bun: 1.4.2\n"+sdk+"plugins:\n"+swift+compiled, map[string]string{"a/b": "v1.0.0\n", "e/f": "v1.0.0\n"})
+	loadedCompiled, err := Load(dir)
+	if err != nil {
+		t.Errorf("a compiled node recipe with bun pinned (and no node pin): %v", err)
+	} else {
+		if got := loadedCompiled.Installed(loadedCompiled.Plugins["e/f"]); got != "1.4.2" {
+			t.Errorf("compiled node Installed = %q, want 1.4.2", got)
+		}
+		if got := loadedCompiled.Installed(&Plugin{Kind: KindNode, Runtime: true}); got != "" {
+			t.Errorf("runtime node Installed = %q, want empty", got)
+		}
+	}
+	write(t, dir, "registry: r.example/p\nbase: r.example/base@sha256:ab\ntoolchains:\n  swift: 6.4.0\n  node: 24.21.0\n"+sdk+"plugins:\n"+swift+node, map[string]string{"a/b": "v1.0.0\n", "e/f": "v1.0.0\n"})
 	if _, err := Load(dir); err != nil {
-		t.Errorf("a compiled node recipe needs no pin: %v", err)
+		t.Errorf("a runtime node recipe with node pinned (and no bun pin): %v", err)
 	}
 	for _, tc := range []struct{ name, toolchains, want string }{
 		{"swift unpinned", "toolchains:\n  rust: 1.98.1\n" + sdk, "a swift recipe needs the swift toolchain pinned"},
 		{"swift pinned", "toolchains:\n  swift: 6.4.0\n" + sdk, ""},
 		{"a floating pin", "toolchains:\n  swift: \"6.3\"\n" + sdk, "is no release number"},
+		{"a floating bun pin", "toolchains:\n  swift: 6.4.0\n  bun: \"1.4\"\n" + sdk, "is no release number"},
 		{"a jvm pin without its build number", "toolchains:\n  swift: 6.4.0\n  jvm: 21.0.12.1\n" + sdk, "is no release number"},
 		{"a jvm pin as Temurin names it", "toolchains:\n  swift: 6.4.0\n  jvm: 21.0.12.1+1\n" + sdk, ""},
 		{"a kind the pipeline does not pin", "toolchains:\n  swift: 6.4.0\n  go: 1.25.0\n" + sdk, "names no kind the pipeline pins"},

@@ -57,6 +57,10 @@ jobs:
         uses: ./.github/actions/toolchain
         with:
           kind: jvm
+      - name: Pin the bun toolchain, as the catalog has it
+        uses: ./.github/actions/toolchain
+        with:
+          kind: bun
       - run: go run ./cmd/catalog check
       - run: go test ./... -count=1 -timeout 40m
         env:

@@ -1,12 +1,12 @@
 # Discovers the versions upstream has published above each plugin's
-# highest and opens one pull request appending them; merging it
+# highest and opens one pull request appending them. Merging it
 # publishes them. The pull request is opened under the organization's
 # app so its checks run.
 name: bump
 
 on:
   schedule:
-    - cron: "23 5 * * 1"
+    - cron: "23 5 * * *"
   workflow_dispatch:
 
 permissions:
@@ -30,11 +30,14 @@ jobs:
           go-version-file: go.mod
       - id: bump
         run: |
-          go run ./cmd/catalog bump | tee added.txt
+          set -euo pipefail
+          go run ./cmd/catalog bump > added.txt
+          cat added.txt
+          delim="EOF_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           {
-            echo 'added<<EOF'
+            printf 'added<<%s\n' "$delim"
             cat added.txt
-            echo 'EOF'
+            printf '%s\n' "$delim"
           } >> "$GITHUB_OUTPUT"
           rm added.txt
         env:
@@ -48,7 +51,7 @@ jobs:
           title: "catalog: the versions upstream published"
           body: |
             The versions upstream has above each plugin's highest,
-            appended by `catalog bump`; merging publishes them.
+            appended by `catalog bump`. Merging publishes them.
 
             ```
             ${{ steps.bump.outputs.added }}

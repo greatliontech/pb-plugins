@@ -20,10 +20,9 @@ import (
 )
 
 // Registry is what publishing asks the registry: whether a tag exists
-// and what manifest digest a published tag names.
+// and what manifest digest it names in a single request.
 type Registry interface {
-	TagExists(ctx context.Context, reference string) (bool, error)
-	Digest(ctx context.Context, reference string) (string, error)
+	TagDigest(ctx context.Context, reference string) (digest string, exists bool, err error)
 }
 
 // Publisher publishes one plugin version from its trees.
@@ -62,15 +61,16 @@ func (p *Publisher) Publish(ctx context.Context, pluginName, version string) err
 	if !ok {
 		return fmt.Errorf("%s: not in the catalog", pluginName)
 	}
+	if !catalog.IsVersion(version) {
+		return fmt.Errorf("%s: version %q is no vMAJOR.MINOR[.PATCH]", pluginName, version)
+	}
 	ref := p.Catalog.Reference(pluginName, version)
 	if !p.Force {
-		if published, err := p.Registry.TagExists(ctx, ref); err != nil {
+		digest, published, err := p.Registry.TagDigest(ctx, ref)
+		if err != nil {
 			return err
-		} else if published {
-			digest, err := p.Registry.Digest(ctx, ref)
-			if err != nil {
-				return err
-			}
+		}
+		if published {
 			fmt.Fprintf(p.Out, "%s@%s published already\n", ref, digest)
 			return p.sign(ctx, ref, digest)
 		}
@@ -127,7 +127,7 @@ func (p *Publisher) sign(ctx context.Context, ref, digest string) error {
 	if err != nil {
 		return err
 	}
-	signed, err := p.Registry.TagExists(ctx, sigTag)
+	_, signed, err := p.Registry.TagDigest(ctx, sigTag)
 	if err != nil {
 		return err
 	}

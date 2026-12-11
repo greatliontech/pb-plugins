@@ -277,6 +277,9 @@ func consoleScript(app, pkg, name string) (string, error) {
 			}
 			return module + ":" + attr, nil
 		}
+		if err := sc.Err(); err != nil {
+			return "", fmt.Errorf("%s: %w", f, err)
+		}
 	}
 	return "", fmt.Errorf("the package's console scripts name no %s, the recipe's entrypoint", name)
 }

@@ -19,7 +19,7 @@ runs:
   steps:
     # cosign 2: its default carrier is the signature tag the tool
     # looks for.
-    - uses: sigstore/cosign-installer@v3
+    - uses: sigstore/cosign-installer@v4.1.4
       with:
         cosign-release: v2.5.2
     - name: Registry credentials
@@ -27,9 +27,16 @@ runs:
       env:
         REGISTRY_TOKEN: ${{ inputs.token }}
       run: |
-        mkdir -p ~/.docker
+        set -euo pipefail
         umask 077
-        printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' "$GITHUB_ACTOR" "$REGISTRY_TOKEN" | base64 -w0)" > ~/.docker/config.json
+        dir="$RUNNER_TEMP/docker-config"
+        mkdir -p "$dir"
+        chmod 700 "$dir"
+        auth=$(printf '%s:%s' "$GITHUB_ACTOR" "$REGISTRY_TOKEN" | base64 | tr -d '\n')
+        printf '::add-mask::%s\n' "$auth"
+        jq -n --arg auth "$auth" '{"auths":{"ghcr.io":{"auth":$auth}}}' > "$dir/config.json"
+        chmod 600 "$dir/config.json"
+        echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
     - name: Publish and sign
       shell: bash
       env:
@@ -37,8 +44,13 @@ runs:
         VERSION: ${{ inputs.version }}
         FORCE: ${{ inputs.force }}
       run: |
+        set -euo pipefail
         args=(publish "$PLUGIN" "$VERSION" --trees trees)
         if [ "$FORCE" = "true" ]; then
           args+=(--force)
         fi
         go run ./cmd/catalog "${args[@]}"
+    - name: Clean up registry credentials
+      if: always()
+      shell: bash
+      run: rm -rf "$RUNNER_TEMP/docker-config"

@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/greatliontech/pb-plugins/internal/catalog"
+	"github.com/greatliontech/pb-plugins/internal/endpoints"
 	"github.com/greatliontech/pb-plugins/internal/web"
 )
 
@@ -49,7 +50,7 @@ func assetURL(p *catalog.Plugin, version, platform string) string {
 	if strings.Contains(asset, "://") {
 		return asset
 	}
-	return "https://github.com/" + p.Repository + "/releases/download/" + catalog.Expand(p.Tag, version, "") + "/" + asset
+	return endpoints.GitHub + "/" + p.Repository + "/releases/download/" + catalog.Expand(p.Tag, version, "") + "/" + asset
 }
 
 // fetchAsset fetches the asset at url, verifies it against the
@@ -216,6 +217,9 @@ func publishedSums(ctx context.Context, url string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s: %q is no sha256 and a name", url, sc.Text())
 		}
 		sums[fields[1]] = strings.ToLower(fields[0])
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", url, err)
 	}
 	if len(sums) == 0 {
 		return nil, fmt.Errorf("%s names no archive", url)

@@ -63,8 +63,16 @@ jobs:
           go-version-file: go.mod
       - name: Registry credentials
         run: |
-          mkdir -p ~/.docker
-          printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' "$GITHUB_ACTOR" "$GITHUB_TOKEN" | base64 -w0)" > ~/.docker/config.json
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/docker-config"
+          mkdir -p "$dir"
+          chmod 700 "$dir"
+          auth=$(printf '%s:%s' "$GITHUB_ACTOR" "$GITHUB_TOKEN" | base64 | tr -d '\n')
+          printf '::add-mask::%s\n' "$auth"
+          jq -n --arg auth "$auth" '{"auths":{"ghcr.io":{"auth":$auth}}}' > "$dir/config.json"
+          chmod 600 "$dir/config.json"
+          echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - id: plan
@@ -72,6 +80,7 @@ jobs:
           REPUBLISH: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.republish }}
           PLUGINS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.plugins || '' }}
         run: |
+          set -euo pipefail
           plan_args=()
           if [ "$REPUBLISH" = "true" ]; then
             plan_args+=(--all)
@@ -90,6 +99,9 @@ jobs:
           echo "trees=$(jq -c .trees plan.json)" >> "$GITHUB_OUTPUT"
           echo "builds=$(jq -c .builds plan.json)" >> "$GITHUB_OUTPUT"
           echo "any=$(jq -r .any plan.json)" >> "$GITHUB_OUTPUT"
+      - name: Clean up registry credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/docker-config"
 
   # A cross-building kind builds every platform on one runner and
   # publishes at once; a native kind builds one platform per runner
@@ -108,10 +120,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.kind == 'node'
-        with:
-          bun-version: 1.4.2
       - name: Pin the toolchain
         if: matrix.toolchain != ''
         uses: ./.github/actions/toolchain

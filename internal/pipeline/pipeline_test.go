@@ -56,21 +56,36 @@ func TestPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A cross job of a pinned kind carries the catalog's toolchain,
-	// one of another kind none; a kind whose pins the build fetches
-	// for itself (python) carries none though the catalog pins them.
+	// A cross job of a pinned kind carries the catalog's toolchain
+	// (including bun for compiled node recipes); one whose pins the
+	// build fetches for itself (python, runtime node) carries none.
 	crossKinds := map[string]bool{}
+	var sawCompiledNode, sawRuntimeNode bool
 	for _, cr := range plan.Cross.Include {
 		crossKinds[cr.Kind] = true
-		if cr.Toolchain != c.Installed(catalog.Kind(cr.Kind)) {
-			t.Errorf("%s: toolchain %q, want the catalog's %q", cr.Tree, cr.Toolchain, c.Installed(catalog.Kind(cr.Kind)))
+		p := c.Plugins[cr.Plugin]
+		if cr.Toolchain != c.Installed(p) {
+			t.Errorf("%s: toolchain %q, want the catalog's %q", cr.Tree, cr.Toolchain, c.Installed(p))
 		}
 		if cr.Kind == "python" && cr.Toolchain != "" {
 			t.Errorf("%s: a python job carries a toolchain for the pipeline to install: %q", cr.Tree, cr.Toolchain)
 		}
+		if cr.Kind == "node" {
+			if p.Runtime {
+				sawRuntimeNode = true
+				if cr.Toolchain != "" {
+					t.Errorf("%s: a runtime node job carries a runner toolchain: %q", cr.Tree, cr.Toolchain)
+				}
+			} else {
+				sawCompiledNode = true
+				if cr.Toolchain != c.Toolchains["bun"] {
+					t.Errorf("%s: compiled node toolchain = %q, want bun %q", cr.Tree, cr.Toolchain, c.Toolchains["bun"])
+				}
+			}
+		}
 	}
-	if !crossKinds["jvm"] || !crossKinds["go"] || !crossKinds["python"] || c.Toolchains["python"] == "" {
-		t.Errorf("the plan's cross kinds: %v, python pinned %q", crossKinds, c.Toolchains["python"])
+	if !crossKinds["jvm"] || !crossKinds["go"] || !crossKinds["python"] || !sawCompiledNode || !sawRuntimeNode || c.Toolchains["python"] == "" {
+		t.Errorf("the plan's cross kinds: %v, compiledNode=%v runtimeNode=%v python=%q", crossKinds, sawCompiledNode, sawRuntimeNode, c.Toolchains["python"])
 	}
 	// A rust or swift tree carries the catalog's pinned toolchain; a
 	// bazel one none.
@@ -91,30 +106,30 @@ func TestPlan(t *testing.T) {
 	for _, b := range plan.Builds.Include {
 		builds[b.Build] = true
 	}
-	if builds["protocolbuffers-go-v1.36.12"] || !builds["grpc-web-v2.1.1"] || builds["bufbuild-es-v2.15.0"] {
+	if builds["protocolbuffers--go--v1.36.12"] || !builds["grpc--web--v2.1.1"] || builds["bufbuild--es--v2.15.0"] {
 		t.Errorf("builds %v", builds)
 	}
 	var web, es []Tree
 	for _, tr := range plan.Trees.Include {
 		switch tr.Build {
-		case "grpc-web-v2.1.1":
+		case "grpc--web--v2.1.1":
 			web = append(web, tr)
-		case "bufbuild-es-v2.15.0":
+		case "bufbuild--es--v2.15.0":
 			t.Errorf("a cross kind among the native trees: %+v", tr)
 		}
 	}
 	for _, tr := range plan.Cross.Include {
 		switch tr.Build {
-		case "bufbuild-es-v2.15.0":
+		case "bufbuild--es--v2.15.0":
 			es = append(es, tr)
-		case "protocolbuffers-go-v1.36.12", "grpc-web-v2.1.1":
+		case "protocolbuffers--go--v1.36.12", "grpc--web--v2.1.1":
 			t.Errorf("wrong cross job %+v", tr)
 		}
 	}
-	if len(web) != 5 || web[0].Platforms != "linux/amd64" || web[0].Runner != "ubuntu-24.04" || web[3].Runner != "macos-15" || web[4].Tree != "grpc-web-v2.1.1-windows-amd64" {
+	if len(web) != 5 || web[0].Platforms != "linux/amd64" || web[0].Runner != "ubuntu-24.04" || web[3].Runner != "macos-15" || web[4].Tree != "grpc--web--v2.1.1-windows-amd64" {
 		t.Errorf("web trees %+v", web)
 	}
-	if len(es) != 1 || es[0].Runner != CrossRunner || es[0].Platforms != strings.Join(catalog.Platforms, ",") || es[0].Tree != "bufbuild-es-v2.15.0-cross" {
+	if len(es) != 1 || es[0].Runner != CrossRunner || es[0].Platforms != strings.Join(catalog.Platforms, ",") || es[0].Tree != "bufbuild--es--v2.15.0-cross" {
 		t.Errorf("es trees %+v", es)
 	}
 	if !plan.Any {
@@ -187,6 +202,25 @@ func TestPlanOnly(t *testing.T) {
 	}
 	if _, err := Compute(context.Background(), c, exists, true, "grpc/web", " "); err == nil || !strings.Contains(err.Error(), "empty plugin name") {
 		t.Fatalf("empty plugin name: got %v", err)
+	}
+}
+
+func TestBuildIDInjective(t *testing.T) {
+	a := BuildID("foo/bar-baz", "v1.0.0")
+	b := BuildID("foo-bar/baz", "v1.0.0")
+	if a == b {
+		t.Fatalf("BuildID collision: both %q", a)
+	}
+	c := load(t)
+	seen := map[string]string{}
+	for _, name := range c.Names() {
+		for _, v := range c.Plugins[name].Versions {
+			id := BuildID(name, v)
+			if prev, dup := seen[id]; dup {
+				t.Errorf("BuildID collision %q between %s and %s %s", id, prev, name, v)
+			}
+			seen[id] = name + "@" + v
+		}
 	}
 }
 
@@ -577,8 +611,28 @@ func TestPublish(t *testing.T) {
 		t.Errorf("forced unchanged report = %q, want unchanged + signed already", out.String())
 	}
 
+	// Invalid version tags are refused before touching the registry or filesystem.
+	for _, badVer := range []string{"", "1.0.0", "v1.0.0-rc1", "../bad"} {
+		if err := p.Publish(context.Background(), "protocolbuffers/go", badVer); err == nil || !strings.Contains(err.Error(), "is no vMAJOR") {
+			t.Errorf("Publish bad version %q = %v, want version validation error", badVer, err)
+		}
+	}
+
+	// Already-published tag resolves digest in a single TagDigest call (plus 1 for sig).
+	counting := &countingRegistry{inner: regClient}
+	pCount := *p
+	pCount.Force = false
+	pCount.Registry = counting
+	out.Reset()
+	if err := pCount.Publish(context.Background(), "protocolbuffers/go", "v1.36.12"); err != nil {
+		t.Fatalf("counting publish: %v", err)
+	}
+	if counting.calls != 2 {
+		t.Errorf("already-published signed tag made %d TagDigest calls, want 2 (1 tag + 1 sig)", counting.calls)
+	}
+
 	// Race protection: when Force=false and another publisher created
-	// the tag with a different digest after TagExists returned false,
+	// the tag with a different digest after TagDigest returned false,
 	// ocifs.Publish still refuses with ErrTagTaken.
 	if err := os.WriteFile(filepath.Join(goTrees, "linux-amd64", "protoc-gen-go"), []byte("go-race-v3"), 0o755); err != nil {
 		t.Fatal(err)
@@ -593,9 +647,18 @@ func TestPublish(t *testing.T) {
 
 type absentRegistry struct{}
 
-func (absentRegistry) TagExists(context.Context, string) (bool, error) { return false, nil }
-func (absentRegistry) Digest(context.Context, string) (string, error) {
-	return "", errors.New("absent")
+func (absentRegistry) TagDigest(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+
+type countingRegistry struct {
+	inner Registry
+	calls int
+}
+
+func (c *countingRegistry) TagDigest(ctx context.Context, ref string) (string, bool, error) {
+	c.calls++
+	return c.inner.TagDigest(ctx, ref)
 }
 
 // The bump appends the stable versions above each plugin's highest,
@@ -653,6 +716,179 @@ func TestBump(t *testing.T) {
 	if err != nil || len(frozen) != 0 || asked {
 		t.Errorf("a frozen plugin bumped: %v %v asked=%v", frozen, err, asked)
 	}
+}
+
+// Bump deduplicates SemVer-equal forms (v36.2 vs v36.2.0) deterministically,
+// refuses empty versions files, repairs missing trailing newlines, memoizes
+// identical upstream sources, and leaves all versions files untouched if any
+// plugin's discovery fails.
+func TestBumpHardening(t *testing.T) {
+	raw, err := os.ReadFile("../../catalog.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := string(raw[:strings.Index(string(raw), "plugins:")])
+
+	// 1. SemVer-equal forms (v36.2 vs v36.2.0) deduplicate in either order,
+	// preferring the existing highest version's component count, and missing
+	// trailing newlines do not corrupt the versions file.
+	for _, tc := range []struct {
+		name     string
+		existing string
+		found    []string
+		want     string
+	}{
+		{"two-comp prefers two (2 then 3)", "v36.1", []string{"v36.2", "v36.2.0"}, "v36.2"},
+		{"two-comp prefers two (3 then 2)", "v36.1", []string{"v36.2.0", "v36.2"}, "v36.2"},
+		{"three-comp prefers three (2 then 3)", "v1.1.0", []string{"v1.2", "v1.2.0"}, "v1.2.0"},
+		{"three-comp prefers three (3 then 2)", "v1.1.0", []string{"v1.2.0", "v1.2"}, "v1.2.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "plugins", "a", "b"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "catalog.yaml"), []byte(header+"plugins:\n  a/b:\n    source: s\n    kind: go\n    module: m\n    package: .\n    entrypoint: e\n    platforms: [linux/amd64]\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// Deliberately omit trailing newline to verify AppendVersions inserts one.
+			if err := os.WriteFile(filepath.Join(dir, "plugins", "a", "b", "versions"), []byte(tc.existing), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c, err := catalog.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			added, err := Bump(context.Background(), c, func(context.Context, *catalog.Plugin) ([]string, error) {
+				return tc.found, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(added["a/b"], " "); got != tc.want {
+				t.Fatalf("added = %q, want %q", got, tc.want)
+			}
+			if _, err := catalog.Load(dir); err != nil {
+				t.Fatalf("bumped catalog fails Load: %v", err)
+			}
+		})
+	}
+
+	// 2. Empty versions file on a non-frozen plugin fails closed without
+	// querying upstream or dumping history.
+	t.Run("empty versions refused", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "plugins", "a", "b"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "catalog.yaml"), []byte(header+"plugins:\n  a/b:\n    source: s\n    kind: go\n    module: m\n    package: .\n    entrypoint: e\n    platforms: [linux/amd64]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "plugins", "a", "b", "versions"), []byte(""), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c, err := catalog.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		called := false
+		_, err = Bump(context.Background(), c, func(context.Context, *catalog.Plugin) ([]string, error) {
+			called = true
+			return []string{"v1.0.0", "v2.0.0"}, nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "versions file is empty") || called {
+			t.Fatalf("empty versions: err=%v called=%v", err, called)
+		}
+	})
+
+	// 3. Discovery failure on a later plugin leaves earlier plugins untouched
+	// on disk and in memory (atomic discovery phase).
+	t.Run("atomic across discovery failure", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, p := range []string{"a/a", "z/z"} {
+			if err := os.MkdirAll(filepath.Join(dir, "plugins", filepath.FromSlash(p)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "plugins", filepath.FromSlash(p), "versions"), []byte("v1.0.0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		catYAML := header + "plugins:\n" +
+			"  a/a:\n    source: s\n    kind: go\n    module: m1\n    package: .\n    entrypoint: e\n    platforms: [linux/amd64]\n" +
+			"  z/z:\n    source: s\n    kind: go\n    module: m2\n    package: .\n    entrypoint: e\n    platforms: [linux/amd64]\n"
+		if err := os.WriteFile(filepath.Join(dir, "catalog.yaml"), []byte(catYAML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c, err := catalog.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Bump(context.Background(), c, func(_ context.Context, p *catalog.Plugin) ([]string, error) {
+			if p.Module == "m2" {
+				return nil, errors.New("upstream 500")
+			}
+			return []string{"v1.1.0"}, nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "upstream 500") {
+			t.Fatalf("expected error, got %v", err)
+		}
+		vs, _ := catalog.ReadVersions(c.VersionsPath("a/a"))
+		if got := strings.Join(vs, " "); got != "v1.0.0" {
+			t.Errorf("a/a versions mutated on disk despite z/z failure: %q", got)
+		}
+		if got := strings.Join(c.Plugins["a/a"].Versions, " "); got != "v1.0.0" {
+			t.Errorf("a/a versions mutated in memory despite z/z failure: %q", got)
+		}
+	})
+
+	// 4. Plugins sharing the same upstream source trigger only one discover call,
+	// while plugins sharing a repo with distinct tag templates trigger separate calls.
+	t.Run("memoizes shared upstream sources", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, p := range []string{"a/one", "a/two", "b/one", "b/two", "b/other-tag"} {
+			if err := os.MkdirAll(filepath.Join(dir, "plugins", filepath.FromSlash(p)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "plugins", filepath.FromSlash(p), "versions"), []byte("v1.0.0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		catYAML := header + "plugins:\n" +
+			"  a/one:\n    source: s\n    kind: go\n    module: shared.example/mod\n    package: cmd/one\n    entrypoint: one\n    platforms: [linux/amd64]\n" +
+			"  a/two:\n    source: s\n    kind: go\n    module: shared.example/mod\n    package: cmd/two\n    entrypoint: two\n    platforms: [linux/amd64]\n" +
+			"  b/one:\n    source: s\n    kind: swift\n    repository: o/r\n    tag: \"v{version}\"\n    product: one\n    entrypoint: one\n    platforms: [linux/amd64]\n" +
+			"  b/two:\n    source: s\n    kind: swift\n    repository: o/r\n    tag: \"v{version}\"\n    product: two\n    entrypoint: two\n    platforms: [linux/amd64]\n" +
+			"  b/other-tag:\n    source: s\n    kind: swift\n    repository: o/r\n    tag: \"sub-v{version}\"\n    product: sub\n    entrypoint: sub\n    platforms: [linux/amd64]\n"
+		if err := os.WriteFile(filepath.Join(dir, "catalog.yaml"), []byte(catYAML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c, err := catalog.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		added, err := Bump(context.Background(), c, func(_ context.Context, p *catalog.Plugin) ([]string, error) {
+			calls++
+			if p.Tag == "sub-v{version}" {
+				return []string{"v2.0.0"}, nil
+			}
+			return []string{"v1.1.0"}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls != 3 {
+			t.Fatalf("discover called %d times for 5 plugins across 3 unique sources, want 3", calls)
+		}
+		for _, p := range []string{"a/one", "a/two", "b/one", "b/two"} {
+			if got := strings.Join(added[p], " "); got != "v1.1.0" {
+				t.Errorf("%s added = %q, want v1.1.0", p, got)
+			}
+		}
+		if got := strings.Join(added["b/other-tag"], " "); got != "v2.0.0" {
+			t.Errorf("b/other-tag added = %q, want v2.0.0", got)
+		}
+	})
 }
 
 // A plugin naming a line takes the line's versions from the bump

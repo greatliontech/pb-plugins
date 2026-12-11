@@ -266,22 +266,64 @@ func ReadVersions(path string) ([]string, error) {
 		}
 		vs = append(vs, line)
 	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	return vs, nil
 }
 
-// AppendVersions appends tags to a versions file, one per line.
+// AppendVersions atomically appends tags to a versions file, one per
+// line, inserting a separating newline if the existing file is
+// non-empty and does not end with one.
 func AppendVersions(path string, tags []string) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	for _, t := range tags {
-		if _, err := fmt.Fprintln(f, t); err != nil {
-			f.Close()
-			return err
-		}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
 	}
-	return f.Close()
+	if len(tags) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(raw) + 1 + len(tags)*16)
+	buf.Write(raw)
+	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+	for _, t := range tags {
+		buf.WriteString(t)
+		buf.WriteByte('\n')
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".versions-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 var (
@@ -324,27 +366,24 @@ var pypiRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$`)
 // kind exists.
 var pinned = map[Kind]bool{KindRust: true, KindSwift: true, KindDart: true, KindJvm: true}
 
-// nodePinnable says the node kind's pin is the runtime bundled by a
-// recipe running under it; a recipe compiled by bun needs none.
-var nodePinnable = map[Kind]bool{KindNode: true}
-
 // fetched are the pins a build fetches for itself rather than the
-// pipeline installs: the python kind's interpreter (`python`,
-// python-build-standalone's release) and its installer (`uv`), both
-// required where a python recipe exists.
-var fetched = map[string]bool{"python": true, "uv": true}
+// pipeline installs: the runtime node binary (`node`), the python
+// kind's interpreter (`python`, python-build-standalone's release),
+// and its installer (`uv`).
+var fetched = map[string]bool{"node": true, "python": true, "uv": true}
 
 // toolchainREs are the shapes a pin takes, by its name: a release
-// number for rust, swift, dart, node and uv; Temurin's release name
-// for the jvm kind's JDK (`21.0.12.1+1`, the build number after the
-// plus), the name Adoptium's API serves the release's assets under;
-// CPython's version and python-build-standalone's release tag
+// number for rust, swift, dart, node, bun and uv; Temurin's release
+// name for the jvm kind's JDK (`21.0.12.1+1`, the build number after
+// the plus), the name Adoptium's API serves the release's assets
+// under; CPython's version and python-build-standalone's release tag
 // (`3.13.16+20261001`) for python, which names the release's assets.
 var toolchainREs = map[string]*regexp.Regexp{
 	string(KindRust):  toolchainRE,
 	string(KindSwift): toolchainRE,
 	string(KindDart):  toolchainRE,
 	string(KindNode):  toolchainRE,
+	"bun":             toolchainRE,
 	string(KindJvm):   regexp.MustCompile(`^[0-9]+(\.[0-9]+)*\+[0-9]+$`),
 	"python":          regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]{8}$`),
 	"uv":              toolchainRE,
@@ -449,10 +488,12 @@ func (c *Catalog) Validate() error {
 		errs = append(errs, errors.New("no plugins"))
 	}
 	for kind, v := range c.Toolchains {
-		if !pinned[Kind(kind)] && !nodePinnable[Kind(kind)] && !fetched[kind] {
+		re := toolchainREs[kind]
+		if re == nil {
 			errs = append(errs, fmt.Errorf("toolchains: %q names no kind the pipeline pins a toolchain for", kind))
+			continue
 		}
-		if re := toolchainREs[kind]; re != nil && !re.MatchString(v) {
+		if !re.MatchString(v) {
 			errs = append(errs, fmt.Errorf("toolchains: %s %q is no release number", kind, v))
 		}
 	}
@@ -465,19 +506,27 @@ func (c *Catalog) Validate() error {
 		}
 	}
 	kinds := map[Kind]bool{}
+	var hasNodeRuntime, hasNodeCompiled bool
 	for _, p := range c.Plugins {
 		kinds[p.Kind] = true
+		if p.Kind == KindNode {
+			if p.Runtime {
+				hasNodeRuntime = true
+			} else {
+				hasNodeCompiled = true
+			}
+		}
 	}
 	for kind := range pinned {
 		if kinds[kind] && c.Toolchains[string(kind)] == "" {
 			errs = append(errs, fmt.Errorf("toolchains: a %s recipe needs the %s toolchain pinned", kind, kind))
 		}
 	}
-	for _, p := range c.Plugins {
-		if p.Kind == KindNode && p.Runtime && c.Toolchains[string(KindNode)] == "" {
-			errs = append(errs, errors.New("toolchains: a node recipe running under node's runtime needs the node toolchain pinned"))
-			break
-		}
+	if hasNodeRuntime && c.Toolchains[string(KindNode)] == "" {
+		errs = append(errs, errors.New("toolchains: a node recipe running under node's runtime needs the node toolchain pinned"))
+	}
+	if hasNodeCompiled && c.Toolchains["bun"] == "" {
+		errs = append(errs, errors.New("toolchains: a compiled node recipe needs bun pinned"))
 	}
 	if kinds[KindPython] {
 		for _, pin := range []string{"python", "uv"} {
@@ -814,13 +863,20 @@ func (p *Plugin) JarFile(version string) string {
 }
 
 // Installed is the toolchain the pipeline installs on a runner
-// before a recipe of the kind builds: the kind's pin, none where
-// the build fetches its pins for itself.
-func (c *Catalog) Installed(kind Kind) string {
-	if fetched[string(kind)] {
+// before building p: the plugin's runner toolchain pin (such as bun
+// for compiled node recipes), or "" where the build fetches its own
+// pins (python, runtime node) or uses the runner's ambient tools.
+func (c *Catalog) Installed(p *Plugin) string {
+	if p.Kind == KindNode {
+		if p.Runtime {
+			return ""
+		}
+		return c.Toolchains["bun"]
+	}
+	if fetched[string(p.Kind)] {
 		return ""
 	}
-	return c.Toolchains[string(kind)]
+	return c.Toolchains[string(p.Kind)]
 }
 
 // JvmModules are the modules the recipe's runtime is linked from.

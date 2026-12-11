@@ -8,11 +8,11 @@
 # the checksum published beside it); jvm from Adoptium (the pinned
 # Temurin release's JDK for the runner's platform, held to the
 # sha256 Adoptium publishes, its jlink the one that links every
-# platform's runtime from that release's modules); node needs
-# nothing installed, the runtime a recipe bundles being fetched by
-# the build. The versions and targets are
-# the catalog's, read here, so a runner installs what the catalog at
-# this commit names.
+# platform's runtime from that release's modules); bun / compiled
+# node through oven-sh/setup-bun at the catalog's pinned bun
+# release (runtime node recipes fetch node themselves). The versions
+# and targets are the catalog's, read here, so a runner installs what
+# the catalog at this commit names.
 name: toolchain
 description: install the catalog's pinned toolchain for a kind
 inputs:
@@ -21,12 +21,48 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Read the pinned bun version
+      id: bun-version
+      if: inputs.kind == 'node' || inputs.kind == 'bun'
+      shell: bash
+      run: |
+        set -euo pipefail
+        v=$(go run ./cmd/catalog toolchain bun)
+        if [ -z "$v" ]; then
+          echo "catalog pinned empty bun version" >&2
+          exit 1
+        fi
+        echo "version=$v" >> "$GITHUB_OUTPUT"
+    - name: Install the pinned bun toolchain
+      if: inputs.kind == 'node' || inputs.kind == 'bun'
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: ${{ steps.bun-version.outputs.version }}
+    - name: Verify bun
+      if: inputs.kind == 'node' || inputs.kind == 'bun'
+      shell: bash
+      run: bun --version
     - name: Install the ${{ inputs.kind }} toolchain
+      if: inputs.kind != 'node' && inputs.kind != 'bun'
       shell: bash
       env:
         KIND: ${{ inputs.kind }}
       run: |
         set -euo pipefail
+        win_tar() {
+          local root="${SYSTEMROOT:-C:/Windows}"
+          local exe
+          if command -v cygpath >/dev/null 2>&1; then
+            exe="$(cygpath -u "$root")/System32/tar.exe"
+          else
+            exe="$root/System32/tar.exe"
+          fi
+          if [ -x "$exe" ]; then
+            "$exe" "$@"
+          else
+            tar "$@"
+          fi
+        }
         kind="$KIND"
         v=$(go run ./cmd/catalog toolchain "$kind")
         t=$(go run ./cmd/catalog target "$kind")
@@ -84,7 +120,7 @@ runs:
           if [ "$RUNNER_OS" = macOS ]; then got=$(shasum -a 256 "$zip" | cut -d' ' -f1); else got=$(sha256sum "$zip" | cut -d' ' -f1); fi
           if [ "$got" != "$want" ]; then echo "$zip: sha256 $got, the archive publishes $want" >&2; exit 1; fi
           # Windows unzips with the system's tar (bsdtar reads zip).
-          if [ "$RUNNER_OS" = Windows ]; then /c/Windows/System32/tar.exe -xf "$zip"; else unzip -q "$zip"; fi
+          if [ "$RUNNER_OS" = Windows ]; then win_tar -xf "$zip"; else unzip -q "$zip"; fi
           echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/dart-sdk/bin/dart" --version
           ;;
@@ -99,21 +135,20 @@ runs:
           if [ "$got" != "$want" ]; then echo "$link: sha256 $got, Adoptium publishes $want" >&2; exit 1; fi
           mkdir -p jdk
           case "$link" in
-          *.zip) /c/Windows/System32/tar.exe -xf jdk-archive -C jdk ;;
+          *.zip) win_tar -xf jdk-archive -C jdk ;;
           *) tar -xzf jdk-archive -C jdk ;;
           esac
-          bin=$(find "$RUNNER_TEMP/jdk" -type d -name bin -path '*/bin' | grep -v '/jmods/' | head -1)
-          case "$RUNNER_OS" in
-          macOS) bin=$(find "$RUNNER_TEMP/jdk" -type d -path '*/Contents/Home/bin' | head -1) ;;
-          esac
+          if [ "$RUNNER_OS" = macOS ]; then
+            bin=$(find "$RUNNER_TEMP/jdk" -type d -path '*/Contents/Home/bin' | LC_ALL=C sort | awk 'NR==1{first=$0} END{print first}')
+          else
+            bin=$(find "$RUNNER_TEMP/jdk" -type d -name bin ! -path '*/jmods/*' | LC_ALL=C sort | awk 'NR==1{first=$0} END{print first}')
+          fi
+          if [ -z "$bin" ]; then
+            echo "JDK archive holds no bin directory under $RUNNER_TEMP/jdk" >&2
+            exit 1
+          fi
           echo "$bin" >> "$GITHUB_PATH"
           "$bin/java" -version
-          ;;
-        node)
-          # The pinned node is the runtime a recipe bundles, fetched
-          # by the build for every platform; the runner's own node
-          # runs npm for the install.
-          node --version
           ;;
         *) echo "no toolchain is pinned for the $kind kind" >&2; exit 1 ;;
         esac
